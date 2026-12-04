@@ -778,6 +778,26 @@ The jobs run in parallel after `changes`:
 - **The caller grants** `contents: read` and `actions: read`, and passes `REVIEWER_APP_ID` and
   `REVIEWER_APP_PRIVATE_KEY` when `private_submodules` is set. `tools/check-callers.sh` checks the worked caller.
 
+## Choosing a runner per run
+
+`pick-runner.yml` lets a private repository use both its own self-hosted runners and the account's GitHub-hosted
+minutes. Call it as the first job, then pass its `runner` output to every later job's `runner` input or `runs-on`.
+The comment at the top of the workflow has a worked caller.
+
+It picks own runners unless all of these hold: the job is not pinned (`pin_own`), it has a token and a quota
+(`included_minutes`), no own runner that carries every label in `own` is online and idle, and this month's Actions
+minutes are under `max_usage_percent` of the quota. When it cannot read the runner list or the usage, it picks own
+runners. It never spends minutes it cannot count.
+
+- **Pin what must not move.** Screenshot recording and checking, emulator lanes, and jobs that need a service only the
+  own runners can reach set `pin_own: true`. Hosted machines render text slightly differently, so frames flake.
+- **Run the routing job on a light runner** (`pick_on`). On a hosted runner each run costs a rounded-up minute. On a
+  build runner it can hold a build slot.
+- **The token** (`router_token`) is a fine-grained PAT with the account permission "Plan: read" and the repository
+  permission "Administration: read". Without it, everything routes to own runners.
+- **Usage lags** by a few hours, so keep the line under 100%. A hosted job that starts past the spending limit fails to
+  start. Re-run it, and it routes to own runners once the usage shows.
+
 ## Its own gate
 
 This repo ships no product code beyond the Gradle gates, so CI checks the things that can be

@@ -1,0 +1,129 @@
+name: Pick runner
+
+# Chooses, per run, between the caller's own self-hosted runners and the account's GitHub-hosted minutes.
+# Call it as the first job and feed its output to every later job's `runner` input or `runs-on`:
+#
+#   jobs:
+#     runner:
+#       uses: ScottCooper92/binge-ci/.github/workflows/pick-runner.yml@v1
+#       with:
+#         own: '["self-hosted","my-build"]'
+#         pick_on: '["self-hosted","my-light"]'
+#         included_minutes: 3000
+#       secrets:
+#         router_token: ${{ secrets.RUNNER_ROUTER_TOKEN }}
+#     build:
+#       needs: runner
+#       runs-on: ${{ fromJSON(needs.runner.outputs.runner) }}
+#
+# Policy, in order:
+#   1. `pin_own: true` (screenshot record/validate, emulator lanes, anything that needs a LAN service) -> own.
+#   2. No token, or `included_minutes: 0` -> own. The router never spends minutes it can't count.
+#   3. An own runner with all of `own`'s labels is online and idle -> own.
+#   4. None idle (busy, or all offline) and this month's Actions minutes are under `max_usage_percent` of
+#      `included_minutes` -> hosted.
+#   5. Otherwise -> own (the job queues for the next free own runner).
+# Billing usage lags by a few hours, which is why the default line is 90%, not 100%. With a $0 spending
+# limit a hosted job past the quota fails to start; re-running it routes to own runners once usage shows.
+#
+# The token needs, as a fine-grained PAT: account permission "Plan: read" (billing usage) and repository
+# permission "Administration: read" on the caller (to list its runners). It is only read, never printed.
+on:
+  workflow_call:
+    inputs:
+      own:
+        description: runs-on for own runners, as a JSON array string, e.g. '["self-hosted","my-build"]'.
+        type: string
+        required: true
+      hosted:
+        description: runs-on for GitHub-hosted runners, as a JSON array string.
+        type: string
+        default: '["ubuntu-latest"]'
+      pick_on:
+        description: >
+          runs-on for this routing job itself, as a JSON array string. Use a light self-hosted runner so routing
+          costs no minutes; never a build runner that takes a CI slot. Hosted by default (free for public repos).
+        type: string
+        default: '["ubuntu-latest"]'
+      pin_own:
+        description: Always route to own runners, whatever the queue or usage.
+        type: boolean
+        default: false
+      included_minutes:
+        description: The plan's included Actions minutes per month. 0 means unknown, which never routes to hosted.
+        type: number
+        default: 0
+      max_usage_percent:
+        description: Route to hosted only while this month's minutes are under this share of included_minutes.
+        type: number
+        default: 90
+    secrets:
+      router_token:
+        description: Fine-grained PAT with Plan read (account) and Administration read (this repository).
+        required: false
+    outputs:
+      runner:
+        description: The chosen runs-on, as a JSON array string.
+        value: ${{ jobs.pick.outputs.runner }}
+      kind:
+        description: own or hosted.
+        value: ${{ jobs.pick.outputs.kind }}
+
+permissions: {}
+
+jobs:
+  pick:
+    runs-on: ${{ fromJSON(inputs.pick_on) }}
+    timeout-minutes: 3
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+      kind: ${{ steps.pick.outputs.kind }}
+    steps:
+      - id: pick
+        env:
+          OWN: ${{ inputs.own }}
+          HOSTED: ${{ inputs.hosted }}
+          PIN_OWN: ${{ inputs.pin_own }}
+          INCLUDED: ${{ inputs.included_minutes }}
+          MAX_PCT: ${{ inputs.max_usage_percent }}
+          GH_TOKEN: ${{ secrets.router_token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        shell: bash
+        # -e off: a failed API call must still pick a runner (own), so each call is guarded and decides.
+        run: |
+          set -uo pipefail
+          choose() { # choose <own|hosted> <reason>
+            local runner=$OWN; [ "$1" = hosted ] && runner=$HOSTED
+            echo "runner=$runner" >> "$GITHUB_OUTPUT"; echo "kind=$1" >> "$GITHUB_OUTPUT"
+            echo "Runner: $1 ($runner) - $2" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          jq -e 'type == "array"' <<<"$OWN" >/dev/null || { echo "::error::own is not a JSON array: $OWN"; exit 1; }
+          jq -e 'type == "array"' <<<"$HOSTED" >/dev/null || { echo "::error::hosted is not a JSON array: $HOSTED"; exit 1; }
+          [ "$PIN_OWN" = true ] && choose own "pinned to own runners"
+          [ -n "$GH_TOKEN" ] || choose own "no router token"
+          [ "${INCLUDED%.*}" -gt 0 ] 2>/dev/null || choose own "included_minutes not set"
+
+          # 3. Any own runner online and idle? Match on every label in `own`, case-insensitively.
+          if ! runners=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate 2>/dev/null); then
+            choose own "could not list runners (token lacks Administration read?)"
+          fi
+          counts=$(jq -s --argjson want "$OWN" '
+            [.[].runners[]] as $all
+            | ($want | map(ascii_downcase)) as $w
+            | [$all[] | select(([.labels[].name | ascii_downcase]) as $l | all($w[]; . as $x | $l | index($x)))]
+            | {online: map(select(.status == "online")) | length,
+               idle: map(select(.status == "online" and (.busy | not))) | length}' <<<"$runners")
+          online=$(jq -r .online <<<"$counts"); idle=$(jq -r .idle <<<"$counts")
+          [ "$idle" -gt 0 ] && choose own "$idle of $online own runners idle"
+
+          # 4. Own runners all busy or offline: hosted while under the usage line.
+          year=$(date -u +%Y); month=$((10#$(date -u +%m)))
+          if ! usage=$(gh api "users/$OWNER/settings/billing/usage?year=$year&month=$month" 2>/dev/null); then
+            choose own "no idle own runner ($online online), and billing usage unreadable (token lacks Plan read?)"
+          fi
+          used=$(jq '[.usageItems[]? | select((.product | ascii_downcase) == "actions" and (.unitType | ascii_downcase) == "minutes") | .quantity] | add // 0 | floor' <<<"$usage")
+          line=$(( ${INCLUDED%.*} * ${MAX_PCT%.*} / 100 ))
+          [ "$used" -lt "$line" ] && choose hosted "no idle own runner ($online online); $used of $line minutes used this month"
+          choose own "no idle own runner ($online online), but $used minutes used is past the $line line"
