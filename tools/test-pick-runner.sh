@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+#
+# Holds pick-runner.yml's routing step. Spending minutes nobody can count is the costly error, so most
+# cases are about staying on own runners: pinned jobs, no token, no quota, an unreadable API, a month past
+# the line. Hosted is chosen only when no own runner that carries every label is idle AND usage is under
+# the line. Runs the workflow's own step against a stubbed `gh`.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+workflow="$root/.github/workflows/pick-runner.yml"
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+failures=0
+fail() { echo "FAIL  $1"; failures=$((failures + 1)); }
+ok() { echo "ok    $1"; }
+
+python3 -I - "$workflow" "$work/step.sh" <<'PY'
+import sys, yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+steps = wf["jobs"]["pick"]["steps"]
+run = next(s["run"] for s in steps if s.get("id") == "pick")
+open(sys.argv[2], "w").write(run)
+PY
+
+# The stub answers from fixture files; a missing fixture is an API failure.
+mkdir -p "$work/bin"
+cat > "$work/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *actions/runners*) f="$FIXTURES/runners.json" ;;
+  *billing/usage*) f="$FIXTURES/usage.json" ;;
+  *) exit 1 ;;
+esac
+[ -f "$f" ] && cat "$f" || exit 1
+SH
+chmod +x "$work/bin/gh"
+
+runner() { # runner <name> <online|offline> <true|false busy> <labels...>
+  local name=$1 status=$2 busy=$3; shift 3
+  jq -n --arg n "$name" --arg s "$status" --argjson b "$busy" --args '{name:$n,status:$s,busy:$b,labels:[$ARGS.positional[]|{name:.}]}' "$@"
+}
+runners() { jq -s '{total_count: length, runners: .}' > "$FIXTURES/runners.json"; }
+usage() { jq -n --argjson q "$1" '{usageItems:[{product:"actions",unitType:"Minutes",quantity:$q},{product:"git_lfs",unitType:"GigabyteHours",quantity:99999}]}' > "$FIXTURES/usage.json"; }
+
+# expect <name> <own|hosted|error> [VAR=value...]
+expect() {
+  local name=$1 want=$2 out got rc; shift 2
+  out="$work/out"; : > "$out"
+  rc=0
+  env -i PATH="$work/bin:$PATH" FIXTURES="$FIXTURES" GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY=/dev/null \
+    OWN='["self-hosted","app-build"]' HOSTED='["ubuntu-latest"]' PIN_OWN=false INCLUDED=3000 MAX_PCT=90 \
+    GH_TOKEN=token REPO=o/r OWNER=o "$@" bash "$work/step.sh" >/dev/null 2>&1 || rc=$?
+  if [ "$want" = error ]; then
+    [ "$rc" -ne 0 ] && ok "$name" || fail "$name: expected a failure, got rc=0"
+    return
+  fi
+  got=$(sed -n 's/^kind=//p' "$out")
+  [ "$rc" -eq 0 ] && [ "$got" = "$want" ] && ok "$name" || fail "$name: expected $want, got '${got}' (rc=$rc)"
+  if [ "$got" = hosted ]; then
+    grep -qx 'runner=\["ubuntu-latest"\]' "$out" || fail "$name: hosted output is not the hosted runs-on"
+  elif [ "$got" = own ]; then
+    grep -qx 'runner=\["self-hosted","app-build"\]' "$out" || fail "$name: own output is not the own runs-on"
+  fi
+}
+
+export FIXTURES="$work/fx"
+reset() { rm -rf "$FIXTURES"; mkdir -p "$FIXTURES"; }
+
+reset
+{ runner a online true self-hosted Linux X64 app-build; runner b online true self-hosted Linux X64 app-build; } | runners
+usage 100
+expect "all own busy, usage under the line: hosted" hosted
+expect "pin_own wins over everything" own PIN_OWN=true
+expect "no token: own" own GH_TOKEN=
+expect "included_minutes 0: own" own INCLUDED=0
+usage 2700
+expect "usage at the line (90% of 3000): own" own
+usage 2699
+expect "usage just under the line: hosted" hosted
+expect "a lower max_usage_percent moves the line" own MAX_PCT=50
+
+reset
+usage 100
+{ runner a online true self-hosted Linux X64 app-build; runner b online false self-hosted Linux X64 app-build; } | runners
+expect "one own runner idle: own" own
+{ runner a online false SELF-HOSTED linux x64 APP-BUILD; } | runners
+expect "labels match case-insensitively" own
+{ runner a online false self-hosted Linux X64 other-build; runner b online true self-hosted app-build; } | runners
+expect "an idle runner without every label does not count" hosted
+{ runner a offline false self-hosted app-build; } | runners
+expect "own runners all offline: hosted" hosted
+printf '{"total_count":0,"runners":[]}' > "$FIXTURES/runners.json"
+expect "no own runners registered: hosted" hosted
+
+reset
+usage 100
+expect "runners unreadable: own" own
+{ runner a online true self-hosted app-build; } | runners
+rm "$FIXTURES/usage.json"
+expect "usage unreadable: own" own
+printf '{"usageItems":[]}' > "$FIXTURES/usage.json"
+expect "no Actions usage yet this month: hosted" hosted
+
+expect "own that is not a JSON array fails" error OWN=app-build
+expect "hosted that is not a JSON array fails" error HOSTED=ubuntu-latest
+
+if [ "$failures" -gt 0 ]; then
+  echo "$failures failure(s)"
+  exit 1
+fi
+echo "all pick-runner cases pass"

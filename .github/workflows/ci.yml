@@ -183,6 +183,9 @@ jobs:
       # The review opens frames named by a PR, so what it lists and what it leaves out is held here.
       - name: Test the new-frame review
         run: ./tools/test-new-frames.sh
+      # Hosted minutes the router cannot count are minutes it may not have, so every way it stays on own runners is held here.
+      - name: Test the runner router
+        run: ./tools/test-pick-runner.sh
 
       # The re-record comment is built from the pushed commit, and the prompt and the review rules are held to the gate.
       - name: Test the screenshot re-record comment and its gate
