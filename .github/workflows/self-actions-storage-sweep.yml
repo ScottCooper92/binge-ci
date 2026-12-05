@@ -20,4 +20,6 @@ jobs:
   sweep:
     uses: ScottCooper92/binge-ci/.github/workflows/actions-storage-sweep.yml@v1.0.62
     with:
+      # Builds nothing, so no router: the light runner, hosted until the variable is set.
+      runner: ${{ vars.LIGHT_RUNNER || '["ubuntu-latest"]' }}
       dry_run: ${{ inputs.dry_run == true }}

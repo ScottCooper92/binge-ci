@@ -19,6 +19,21 @@ permissions:
   actions: read
 
 jobs:
+  # Picks the runner for the bot job below, which can run Gradle. Same `if` as that job, so an
+  # event it drops starts no routing run. Every label falls back to hosted while the variable is
+  # unset; the routing job itself takes the light runner so it costs no minutes.
+  runner:
+    if: >-
+      (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (!github.event.workflow_run || github.event.workflow_run.head_repository.full_name == github.repository)
+    uses: ScottCooper92/binge-ci/.github/workflows/pick-runner.yml@v1.0.62
+    with:
+      own: ${{ vars.OWN_RUNNER || '["ubuntu-latest"]' }}
+      pick_on: ${{ vars.LIGHT_RUNNER || '["ubuntu-latest"]' }}
+      included_minutes: ${{ fromJSON(vars.ACTIONS_INCLUDED_MINUTES || '0') }}
+    secrets:
+      router_token: ${{ secrets.RUNNER_ROUTER_TOKEN }}
+
   fix:
     # A fork PR never reaches the bot. The reusable workflow refuses one too, and this keeps the
     # guard in sight here, as the worked callers do. It checks the events that name a head
@@ -26,8 +41,10 @@ jobs:
     if: >-
       (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) &&
       (!github.event.workflow_run || github.event.workflow_run.head_repository.full_name == github.repository)
+    needs: runner
     uses: ScottCooper92/binge-ci/.github/workflows/author-ci-fix.yml@v1.0.62
     with:
+      runner: ${{ needs.runner.outputs.runner }}
       author_bot_id: ${{ vars.AUTHOR_BOT_ID }}
       # A JDK for the gradle-plugins job, the one thing here that builds. 21, as ci.yml's job uses,
       # because the gates run inside consumer builds on it. Without it the bot cannot verify a fix there.
