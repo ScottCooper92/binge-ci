@@ -787,14 +787,19 @@ The comment at the top of the workflow has a worked caller.
 It picks own runners unless all of these hold: the job is not pinned (`pin_own`), it has a token and a quota
 (`included_minutes`), no own runner that carries every label in `own` is online and idle, and this month's Actions
 minutes are under `max_usage_percent` of the quota. When it cannot read the runner list or the usage, it picks own
-runners. It never spends minutes it cannot count.
+runners. By default it never spends minutes it cannot count.
+
+- **Trust the spending limit** (`trust_spending_limit: true`) when the usage cannot be read. A fine-grained PAT has
+  no permission that reads billing usage, so with one the usage is always unreadable. With this set, the router picks
+  hosted whenever no own runner is idle, and the account's Actions spending limit stops a job past the quota. Set it
+  only when that limit is $0. It changes nothing when the usage can be read.
 
 - **Pin what must not move.** Screenshot recording and checking, emulator lanes, and jobs that need a service only the
   own runners can reach set `pin_own: true`. Hosted machines render text slightly differently, so frames flake.
 - **Run the routing job on a light runner** (`pick_on`). On a hosted runner each run costs a rounded-up minute. On a
   build runner it can hold a build slot.
-- **The token** (`router_token`) is a fine-grained PAT with the account permission "Plan: read" and the repository
-  permission "Administration: read". Without it, everything routes to own runners.
+- **The token** (`router_token`) needs the repository permission "Administration: read" to list the runners. Only a
+  classic PAT can read billing usage. Without a token, everything routes to own runners.
 - **Usage lags** by a few hours, so keep the line under 100%. A hosted job that starts past the spending limit fails to
   start. Re-run it, and it routes to own runners once the usage shows.
 
