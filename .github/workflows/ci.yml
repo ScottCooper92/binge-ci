@@ -14,8 +14,24 @@ permissions:
   contents: read
 
 jobs:
+  # Picks the runner for the one job that runs Gradle. `lint` builds nothing, so it goes straight
+  # to the light runner and costs no minutes. `./`, not a release tag: this file runs only here,
+  # and a release PR pins a tag that does not exist until it merges.
+  #
+  # Every label falls back to hosted, and a fork PR is always hosted: this runs on pull_request,
+  # and a repository variable is readable there, so without the guard a fork PR could be handed
+  # a self-hosted runner once a variable is set.
+  runner:
+    uses: ./.github/workflows/pick-runner.yml
+    with:
+      own: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.OWN_RUNNER || '["ubuntu-latest"]') || '["ubuntu-latest"]' }}
+      pick_on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.LIGHT_RUNNER || '["ubuntu-latest"]') || '["ubuntu-latest"]' }}
+      included_minutes: ${{ fromJSON(vars.ACTIONS_INCLUDED_MINUTES || '0') }}
+    secrets:
+      router_token: ${{ secrets.RUNNER_ROUTER_TOKEN }}
+
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.LIGHT_RUNNER || '["ubuntu-latest"]') || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -222,7 +238,8 @@ jobs:
   # compile, plugin validation and the tests: each gate against the cases it must pass and fail.
   # The detekt gate's Android case builds against the runner's own SDK, through ANDROID_HOME.
   gradle-plugins:
-    runs-on: ubuntu-latest
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.runner) }}
     timeout-minutes: 20
     defaults:
       run:

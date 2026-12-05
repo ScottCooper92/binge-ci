@@ -138,25 +138,55 @@ if [ ${#callers[@]} -eq 0 ]; then
 fi
 
 pinned=$(mktemp)
-trap 'rm -f "$pinned"' EXIT
+views=$(mktemp -d)
+trap 'rm -rf "$pinned" "$views"' EXIT
+
+# A caller may hold more than one job that calls a binge-ci workflow: a `runner` job calling
+# pick-runner.yml, then the bot job that takes its output. Each is checked on its own against the
+# workflow it calls, so one job's inputs are never read as another's. A view is the file's header
+# (triggers, top-level permissions) plus that one job, so the checks below read it as they always
+# read a whole caller. Prints one view path per calling job, in file order.
+split_jobs() { # $1=file
+  awk -v dir="$views" -v base="$(basename "$1")" -v tag="$(printf '%s' "$1" | cksum | cut -d' ' -f1)" '
+    function flush() {
+      if (job != "" && buf ~ /\n    uses: *ScottCooper92\/binge-ci\//) {
+        n++; out = dir "/" tag "." n "." job ".yml"
+        printf "%s%s", head, buf > out; close(out); print out
+      }
+      buf = ""
+    }
+    !injobs { head = head $0 "\n" }
+    /^jobs:/ { injobs = 1; next }
+    injobs && /^  [A-Za-z0-9_-]+:/ { flush(); job = $0; sub(/:.*/, "", job); gsub(/ /, "", job) }
+    injobs { buf = buf "\n" $0 }
+    END { flush() }
+  ' "$1"
+}
 # Read once for the self-caller branch below, which has to tell an uncut tag from a tagless
 # checkout and has only a failed `git show` to go on.
 have_tags=$(git tag -l | sed -n 1p)
-for caller in "${callers[@]}"; do
+for orig in "${callers[@]}"; do
+ mapfile -t job_views < <(split_jobs "$orig")
+ if [ ${#job_views[@]} -eq 0 ]; then
+   echo "FAIL $orig"; echo "     no ScottCooper92/binge-ci/.github/workflows/<x>.yml@<ref> uses: line"; fail=1; continue
+ fi
+ for caller in "${job_views[@]}"; do
+  label=$orig
+  [ ${#job_views[@]} -gt 1 ] && label="$orig (job $(basename "$caller" .yml | cut -d. -f3-))"
   # The target comes from the `uses:` line, not the caller's filename: a self caller is
   # named for its role here (self-review.yml), not for the workflow it calls.
   uses=$(grep -oE 'ScottCooper92/binge-ci/\.github/workflows/[a-z-]+\.yml@[^[:space:]]+' "$caller" | sed -n 1p)
   target=".github/workflows/$(basename "${uses%@*}")"
   ref="${uses##*@}"
   if [ -z "$uses" ]; then
-    echo "FAIL $caller"; echo "     no ScottCooper92/binge-ci/.github/workflows/<x>.yml@<ref> uses: line"; fail=1; continue
+    echo "FAIL $label"; echo "     no ScottCooper92/binge-ci/.github/workflows/<x>.yml@<ref> uses: line"; fail=1; continue
   fi
-  case "$caller" in
+  case "$orig" in
     callers/*)
       reusable="$target"
       against="the working tree"
       if [ ! -f "$reusable" ]; then
-        echo "FAIL $caller"; echo "     no reusable workflow at $reusable"; fail=1; continue
+        echo "FAIL $label"; echo "     no reusable workflow at $reusable"; fail=1; continue
       fi
       ;;
     *)
@@ -164,7 +194,7 @@ for caller in "${callers[@]}"; do
         reusable="$pinned"
         against="$ref"
       elif [ -z "$have_tags" ]; then
-        echo "FAIL $caller"
+        echo "FAIL $label"
         echo "     no tags in this checkout, so $ref cannot be resolved and this caller cannot"
         echo "     be checked against the workflow it pins. ci.yml uses fetch-tags: true;"
         echo "     locally, git fetch --tags."
@@ -177,7 +207,7 @@ for caller in "${callers[@]}"; do
         reusable="$target"
         against="the tree ($ref not cut yet)"
       else
-        echo "FAIL $caller"; echo "     no reusable workflow at $target, at $ref or in the tree"; fail=1; continue
+        echo "FAIL $label"; echo "     no reusable workflow at $target, at $ref or in the tree"; fail=1; continue
       fi
       ;;
   esac
@@ -256,7 +286,7 @@ for caller in "${callers[@]}"; do
     undeclared_secrets=$(comm -13 <(printf '%s\n' "$secrets") <(printf '%s\n' "$passed") | grep -v '^$')
   fi
   if [ -n "$bad" ] || [ -n "$missing" ] || [ -n "$undeclared_secrets" ] || [ -n "$unset_req" ] || [ -n "$missing_perms" ] || [ -n "$bad_types" ]; then
-    fail=1; echo "FAIL $caller"
+    fail=1; echo "FAIL $label"
     [ -n "$bad" ]           && echo "     undeclared inputs:   $(echo "$bad")"
     [ -n "$unset_req" ]     && echo "     required not passed: $(echo "$unset_req")"
     [ -n "$missing" ]       && echo "     secrets not passed:  $(echo "$missing")"
@@ -264,7 +294,8 @@ for caller in "${callers[@]}"; do
     [ -n "$missing_perms" ] && echo "     permissions the caller must declare: ${missing_perms% }"
     [ -n "$bad_types" ]     && echo "     inputs of the wrong type: ${bad_types% }"
   else
-    echo "ok   $caller  ($(printf '%s\n' "$used" | grep -c .) inputs, $(printf '%s\n' "$passed" | grep -c .) secrets, against $against)"
+    echo "ok   $label  ($(printf '%s\n' "$used" | grep -c .) inputs, $(printf '%s\n' "$passed" | grep -c .) secrets, against $against)"
   fi
+ done
 done
 exit $fail

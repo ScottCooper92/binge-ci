@@ -817,6 +817,12 @@ a fix reaches this repo's own PRs the way it reaches everyone's — at the next 
 `auto_merge` is off: everything here governs the agents, so merging stays a human's. The
 review reads `CLAUDE.md` and `.ai/agents/` from `main`, exactly as it does in a consumer.
 
+Its own jobs choose their runner from repository variables, and each falls back to `ubuntu-latest` while
+the variable is unset. `OWN_RUNNER` is for jobs that can run Gradle: `gradle-plugins` and the CI-fix, comments
+and conflicts bots reach it through `pick-runner.yml`. `LIGHT_RUNNER` is for jobs that build nothing: `lint`,
+`tag-check`, the review, retarget and sweep bots, and the routing job itself. A fork PR always gets
+`ubuntu-latest`, and `fork-review.yml` stays hosted whatever the variables say.
+
 ## Writing a caller: the one thing that will bite you
 
 **A caller must declare any permission the called workflow needs beyond `contents`.**

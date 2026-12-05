@@ -28,7 +28,8 @@ permissions:
 
 jobs:
   refs:
-    runs-on: ubuntu-latest
+    # The light runner: this builds nothing, so it needs no router. Hosted until the variable is set.
+    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       # The tags, so the pinned tag's own tree can be read. The script fetches the one it needs

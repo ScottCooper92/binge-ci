@@ -63,6 +63,8 @@ jobs:
       (!github.event.workflow_run || github.event.workflow_run.head_repository.full_name == github.repository)
     uses: ScottCooper92/binge-ci/.github/workflows/bot-review.yml@v1.0.62
     with:
+      # Builds nothing, so no router: the light runner, hosted until the variable is set.
+      runner: ${{ vars.LIGHT_RUNNER || '["ubuntu-latest"]' }}
       dispatch_pr: ${{ inputs.pr }}
       # Everything in this repository governs the agents, so a merge here is a human's
       # decision: the review runs, the verdict lands, and the merge button stays manual.

@@ -129,4 +129,21 @@ expect comment-line-job pass
 fixture comment-names-scalar "" $'    permissions:  # not write-all, only what is listed\n      contents: read'
 expect comment-names-scalar fail "permissions the caller must declare: actions: write"
 
+# A caller with two jobs that each call a binge-ci workflow, as the self callers do with a `runner` job
+# ahead of the bot job. Each is read against its own workflow, so a bad input in either is found.
+two_jobs() { # $1=name  $2=the second job's extra `with:` line
+  fixture "$1" "$TOP_WRITE" ""
+  {
+    printf '  second:\n'
+    printf '    uses: ScottCooper92/binge-ci/.github/workflows/device-smoke.yml@v1\n'
+    printf '    with:\n      who: x\n%s\n' "$2"
+  } >> "$work/$1/callers/c/device-smoke.yml"
+}
+
+two_jobs two-jobs-ok "      # nothing else"
+expect two-jobs-ok pass
+
+two_jobs two-jobs-bad-second "      bogus: 1"
+expect two-jobs-bad-second fail "undeclared inputs:   bogus"
+
 exit $failures
