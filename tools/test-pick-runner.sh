@@ -3,7 +3,7 @@
 # Holds pick-runner.yml's routing step. Spending minutes nobody can count is the costly error, so most
 # cases are about staying on own runners: pinned jobs, no token, no quota, an unreadable API, a month past
 # the line. Hosted is chosen only when no own runner that carries every label is idle AND usage is under
-# the line. Runs the workflow's own step against a stubbed `gh`.
+# the line, or the usage is unreadable and the caller opted into trust_spending_limit. Runs the workflow's own step against a stubbed `gh`.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -48,7 +48,7 @@ expect() {
   out="$work/out"; : > "$out"
   rc=0
   env -i PATH="$work/bin:$PATH" FIXTURES="$FIXTURES" GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY=/dev/null \
-    OWN='["self-hosted","app-build"]' HOSTED='["ubuntu-latest"]' PIN_OWN=false INCLUDED=3000 MAX_PCT=90 \
+    OWN='["self-hosted","app-build"]' HOSTED='["ubuntu-latest"]' PIN_OWN=false INCLUDED=3000 MAX_PCT=90 TRUST_LIMIT=false \
     GH_TOKEN=token REPO=o/r OWNER=o "$@" bash "$work/step.sh" >/dev/null 2>&1 || rc=$?
   if [ "$want" = error ]; then
     [ "$rc" -ne 0 ] && ok "$name" || fail "$name: expected a failure, got rc=0"
@@ -98,6 +98,18 @@ expect "runners unreadable: own" own
 { runner a online true self-hosted app-build; } | runners
 rm "$FIXTURES/usage.json"
 expect "usage unreadable: own" own
+expect "usage unreadable, trust_spending_limit: hosted" hosted TRUST_LIMIT=true
+expect "trust_spending_limit still needs a token" own TRUST_LIMIT=true GH_TOKEN=
+expect "trust_spending_limit still needs included_minutes" own TRUST_LIMIT=true INCLUDED=0
+expect "trust_spending_limit still honours pin_own" own TRUST_LIMIT=true PIN_OWN=true
+{ runner a online false self-hosted app-build; } | runners
+expect "trust_spending_limit with an idle own runner: own" own TRUST_LIMIT=true
+{ runner a online true self-hosted app-build; } | runners
+rm -f "$FIXTURES/runners.json"
+expect "trust_spending_limit with runners unreadable: own" own TRUST_LIMIT=true
+{ runner a online true self-hosted app-build; } | runners
+usage 2700
+expect "trust_spending_limit does not override a readable usage past the line" own TRUST_LIMIT=true
 printf '{"usageItems":[]}' > "$FIXTURES/usage.json"
 expect "no Actions usage yet this month: hosted" hosted
 

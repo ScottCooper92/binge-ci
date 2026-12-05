@@ -22,12 +22,15 @@ name: Pick runner
 #   3. An own runner with all of `own`'s labels is online and idle -> own.
 #   4. None idle (busy, or all offline) and this month's Actions minutes are under `max_usage_percent` of
 #      `included_minutes` -> hosted.
-#   5. Otherwise -> own (the job queues for the next free own runner).
+#   5. None idle and the usage cannot be read: own, unless `trust_spending_limit: true`, which picks hosted and
+#      leaves the account's Actions spending limit to stop overspend.
+#   6. Otherwise -> own (the job queues for the next free own runner).
 # Billing usage lags by a few hours, which is why the default line is 90%, not 100%. With a $0 spending
 # limit a hosted job past the quota fails to start; re-running it routes to own runners once usage shows.
 #
-# The token needs, as a fine-grained PAT: account permission "Plan: read" (billing usage) and repository
-# permission "Administration: read" on the caller (to list its runners). It is only read, never printed.
+# The token needs repository permission "Administration: read" on the caller, to list its runners. Reading
+# billing usage needs a classic PAT, because a fine-grained PAT has no permission that grants it. Without that,
+# set `trust_spending_limit` only once the account's Actions spending limit is $0. The token is never printed.
 on:
   workflow_call:
     inputs:
@@ -57,9 +60,15 @@ on:
         description: Route to hosted only while this month's minutes are under this share of included_minutes.
         type: number
         default: 90
+      trust_spending_limit:
+        description: >
+          When billing usage cannot be read, route to hosted anyway (if no own runner is idle), trusting the account's
+          Actions spending limit to stop a job past the quota. Set it only with a $0 limit. Off by default.
+        type: boolean
+        default: false
     secrets:
       router_token:
-        description: Fine-grained PAT with Plan read (account) and Administration read (this repository).
+        description: A PAT with Administration read on this repository. Reading billing usage needs a classic PAT.
         required: false
     outputs:
       runner:
@@ -86,6 +95,7 @@ jobs:
           PIN_OWN: ${{ inputs.pin_own }}
           INCLUDED: ${{ inputs.included_minutes }}
           MAX_PCT: ${{ inputs.max_usage_percent }}
+          TRUST_LIMIT: ${{ inputs.trust_spending_limit }}
           GH_TOKEN: ${{ secrets.router_token }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
@@ -121,7 +131,8 @@ jobs:
           # 4. Own runners all busy or offline: hosted while under the usage line.
           year=$(date -u +%Y); month=$((10#$(date -u +%m)))
           if ! usage=$(gh api "users/$OWNER/settings/billing/usage?year=$year&month=$month" 2>/dev/null); then
-            choose own "no idle own runner ($online online), and billing usage unreadable (token lacks Plan read?)"
+            [ "$TRUST_LIMIT" = true ] && choose hosted "no idle own runner ($online online); billing usage unreadable, so the spending limit is the backstop"
+            choose own "no idle own runner ($online online), and billing usage unreadable (a fine-grained token cannot read it)"
           fi
           used=$(jq '[.usageItems[]? | select((.product | ascii_downcase) == "actions" and (.unitType | ascii_downcase) == "minutes") | .quantity] | add // 0 | floor' <<<"$usage")
           line=$(( ${INCLUDED%.*} * ${MAX_PCT%.*} / 100 ))
