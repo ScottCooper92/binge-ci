@@ -317,9 +317,9 @@ jobs:
           # Before `number` is written, so a skip here spends no attempt and the reporters stay quiet.
           if ! echo ",$labels," | grep -qF ",${FIX_LABEL},"; then
             if runs=$(GH_TOKEN="$ACTIONS_TOKEN" gh api \
-                "repos/${GH_REPO}/actions/workflows/${CI_WORKFLOW}/runs?branch=${DEFAULT_BRANCH}&event=push&status=completed&per_page=20"); then
+                "repos/${GH_REPO}/actions/workflows/${CI_WORKFLOW}/runs?branch=${DEFAULT_BRANCH}&event=push&per_page=20"); then
               IFS='|' read -r red_conclusion red_sha red_url < <(jq -r '
-                [.workflow_runs[] | select(.conclusion != "cancelled" and .conclusion != "skipped" and .conclusion != "neutral")]
+                [.workflow_runs[] | select(.status == "completed" and .conclusion != "cancelled" and .conclusion != "skipped" and .conclusion != "neutral")]
                 | first // {} | "\(.conclusion // "")|\(.head_sha // "")|\(.html_url // "")"' <<<"$runs") || true
               if [ -n "$red_conclusion" ] && [ "$red_conclusion" != "success" ]; then
                 # One note per breakage, not one per CI run on the PR.

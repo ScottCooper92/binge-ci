@@ -1974,14 +1974,17 @@ jobs:
           # run that reached a verdict is the one read. No such run at all reads as green - a
           # repository whose CI has never run on a push has nothing to protect yet.
           #
+          # The run list is not filtered by status: GitHub's status-filtered listing can lag the newest
+          # runs by many minutes, so it kept reporting a repaired branch as red. jq picks completed runs.
+          #
           # Unreadable holds, as every other guard here fails closed. The hold is keyed to the red
           # commit, so a held PR gets one note per breakage rather than one per push.
           if ! echo ",$labels," | grep -qF ",${FIX_LABEL},"; then
             runs=$(GH_TOKEN="$ACTIONS_TOKEN" gh api \
-              "repos/${GH_REPO}/actions/workflows/${CI_WORKFLOW}/runs?branch=${DEFAULT_BRANCH}&event=push&status=completed&per_page=20") \
+              "repos/${GH_REPO}/actions/workflows/${CI_WORKFLOW}/runs?branch=${DEFAULT_BRANCH}&event=push&per_page=20") \
               || hold "CI on \`$DEFAULT_BRANCH\` could not be read, so I cannot tell whether it is green. Re-running CI here retries the merge." default-branch-unreadable
             latest=$(jq -r '
-              [.workflow_runs[] | select(.conclusion != "cancelled" and .conclusion != "skipped" and .conclusion != "neutral")]
+              [.workflow_runs[] | select(.status == "completed" and .conclusion != "cancelled" and .conclusion != "skipped" and .conclusion != "neutral")]
               | first // {} | "\(.conclusion // "")|\(.head_sha // "")|\(.html_url // "")"' <<<"$runs") \
               || hold "CI on \`$DEFAULT_BRANCH\` could not be read, so I cannot tell whether it is green. Re-running CI here retries the merge." default-branch-unreadable
             IFS='|' read -r red_conclusion red_sha red_url <<<"$latest"
@@ -2327,8 +2330,8 @@ jobs:
           # The run that woke this is green, but a later push may already have gone red. The newest
           # push run that reached a verdict decides, read the way the merge gate reads it.
           runs=$(GH_TOKEN="$ACTIONS_TOKEN" gh api \
-            "repos/${GH_REPO}/actions/workflows/${CI_WORKFLOW}/runs?branch=${DEFAULT_BRANCH}&event=push&status=completed&per_page=20")
-          newest=$(jq -r '[.workflow_runs[] | select(.conclusion != "cancelled" and .conclusion != "skipped" and .conclusion != "neutral")]
+            "repos/${GH_REPO}/actions/workflows/${CI_WORKFLOW}/runs?branch=${DEFAULT_BRANCH}&event=push&per_page=20")
+          newest=$(jq -r '[.workflow_runs[] | select(.status == "completed" and .conclusion != "cancelled" and .conclusion != "skipped" and .conclusion != "neutral")]
                           | first // {} | .conclusion // ""' <<<"$runs")
           [ "$newest" = "success" ] || { echo "CI on $DEFAULT_BRANCH is $newest again - leaving the held PRs held."; exit 0; }
 
