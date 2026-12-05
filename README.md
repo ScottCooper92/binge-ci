@@ -792,7 +792,8 @@ runners. By default it never spends minutes it cannot count.
 - **Trust the spending limit** (`trust_spending_limit: true`) when the usage cannot be read. A fine-grained PAT has
   no permission that reads billing usage, so with one the usage is always unreadable. With this set, the router picks
   hosted whenever no own runner is idle, and the account's Actions spending limit stops a job past the quota. Set it
-  only when that limit is $0. It changes nothing when the usage can be read.
+  only when that limit is $0. It changes nothing when the usage can be read. The trade: past the quota, a job that
+  would have queued for a busy own runner goes to hosted and fails to start, so CI shows red rather than slow.
 
 - **Pin what must not move.** Screenshot recording and checking, emulator lanes, and jobs that need a service only the
   own runners can reach set `pin_own: true`. Hosted machines render text slightly differently, so frames flake.
@@ -801,7 +802,8 @@ runners. By default it never spends minutes it cannot count.
 - **The token** (`router_token`) needs the repository permission "Administration: read" to list the runners. Only a
   classic PAT can read billing usage. Without a token, everything routes to own runners.
 - **Usage lags** by a few hours, so keep the line under 100%. A hosted job that starts past the spending limit fails to
-  start. Re-run it, and it routes to own runners once the usage shows.
+  start. Re-run it, and it routes to own runners once the usage shows. With `trust_spending_limit` and no usage
+  reading, it never shows: a re-run goes to hosted again until an own runner is idle.
 
 ## Its own gate
 
