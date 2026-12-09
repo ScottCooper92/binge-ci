@@ -325,6 +325,20 @@ job there reuses what is in it. Unset or empty, nothing changes: the action inst
 - The agent jobs' network limits (`max-time = 120` for curl) are set after this step, so they do not cut the
   download short. They do apply to the action's own install when the cache is off.
 
+### Sizing `ci-setup` below a runner's cap
+
+`ci-setup` sizes Gradle's heap and the screenshot workers from the smaller of the runner's RAM and its
+container cap. When the cap includes headroom the build must not use (a daemon's native memory, a test JVM),
+the detected size lands on a rung that is too big, and raising the cap only moves it to a bigger one. Set
+`CI_SIZING_GB` on the runner (not in a workflow) to a positive integer, and the action sizes for no more than
+that many GB.
+
+- It only lowers. A value at or above the detected memory is logged and changes nothing.
+- Unset, it does nothing. A value that is not a positive integer is logged and ignored.
+- A GitHub-hosted runner never reads it.
+- The step logs `sizing to CI_SIZING_GB=N (detected M GB)` when it applies.
+- `tools/test-ci-setup-sizing.sh` holds each of those cases.
+
 ## Layout
 
 ```
