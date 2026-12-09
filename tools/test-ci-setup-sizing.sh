@@ -7,7 +7,9 @@
 #
 # What it holds: a hosted runner keeps its settings whatever the memory says; an undetected runner (0) and
 # one of 24 GB or more get the large rung; a runner under 12 GB gets the small one and a single worker;
-# a runner from 12 to 23 GB keeps the middle rung; and the screenshot workers follow the same sizes.
+# a runner from 12 to 23 GB keeps the middle rung; and the screenshot workers follow the same sizes. The
+# runner's CI_SIZING_GB only lowers the detected memory, is ignored when unset, junk or not lower, and is never
+# read on a hosted runner.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,7 +23,7 @@ pass() { echo "ok    $1"; }
 python3 -I - "$action" "$work" <<'PY'
 import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
-for key, name in (("tune", "Tune Gradle for CI runners"), ("workers", "Size screenshot workers to runner RAM")):
+for key, name in (("runner", "Identify the runner"), ("tune", "Tune Gradle for CI runners"), ("workers", "Size screenshot workers to runner RAM")):
     hits = [s for s in steps if s.get("name") == name]
     if len(hits) != 1:
         sys.exit(f"{name} is not in the action exactly once")
@@ -62,6 +64,36 @@ check "a 40 GB runner gets six screenshot workers" false 40 "Xmx10g|Xmx2g|5|6"
 check "an undetected runner gets the large rung and four workers" false 0 "Xmx10g|Xmx2g|5|4"
 check "a hosted runner is the same whatever its memory" true 8 "Xmx4g|Xmx1g|2|2"
 check "a hosted runner with more memory is the same" true 64 "Xmx4g|Xmx1g|2|2"
+
+# The runner step reads the sizing variable; $1 RUNNER_ENVIRONMENT, $2 detected GB, $3 CI_SIZING_GB (may be empty).
+# Prints the mem_gb it outputs and, on a second line, whether it logged anything about CI_SIZING_GB.
+runner_mem() {
+  local dir="$work/runner-$1-$2-${3:-unset}"
+  mkdir -p "$dir"
+  printf 'MemTotal: %s kB\n' $(( $2 * 1024 * 1024 )) > "$dir/meminfo"
+  : > "$dir/out"
+  local env_args=(RUNNER_ENVIRONMENT="$1" CI_SETUP_MEMINFO_PATH="$dir/meminfo" CI_SETUP_CGROUP_FILE="$dir/none" GITHUB_OUTPUT="$dir/out")
+  if [ -n "$3" ]; then env_args+=(CI_SIZING_GB="$3"); fi
+  env "${env_args[@]}" bash "$work/runner.sh" > "$dir/log"
+  sed -n 's/^mem_gb=//p' "$dir/out"
+  grep -c 'CI_SIZING_GB' "$dir/log" || true
+}
+check_runner() { # $1 description, $2 runner env, $3 detected, $4 CI_SIZING_GB, $5 expected mem_gb, $6 expected log lines
+  local got
+  got=$(runner_mem "$2" "$3" "$4" | tr '\n' ' ')
+  [ "$got" = "$5 $6 " ] && pass "$1" || fail "$1: expected '$5 $6', got '$got'"
+}
+check_runner "CI_SIZING_GB unset leaves the detected memory alone and says nothing" self-hosted 32 "" 32 0
+check_runner "a lower CI_SIZING_GB lowers the memory and logs it" self-hosted 32 10 10 1
+check_runner "a CI_SIZING_GB above the detected memory changes nothing" self-hosted 8 32 8 1
+check_runner "a CI_SIZING_GB equal to the detected memory changes nothing" self-hosted 8 8 8 1
+check_runner "a non-numeric CI_SIZING_GB is ignored" self-hosted 32 lots 32 1
+check_runner "a zero CI_SIZING_GB is ignored" self-hosted 32 0 32 1
+check_runner "a negative CI_SIZING_GB is ignored" self-hosted 32 -4 32 1
+check_runner "a decimal CI_SIZING_GB is ignored" self-hosted 32 10.5 32 1
+check_runner "a hosted runner never reads CI_SIZING_GB" github-hosted 32 10 32 0
+grep -q 'sizing to CI_SIZING_GB=10 (detected 32 GB)' "$work/runner-self-hosted-32-10/log" \
+  && pass "the sizing line names both values" || fail "the sizing line is missing or wrong"
 
 props=$(cat "$work/home-false-8/gradle/gradle.properties")
 for opt in "-XX:MaxMetaspaceSize=768m" "-XX:+UseParallelGC" "-XX:+HeapDumpOnOutOfMemoryError"; do

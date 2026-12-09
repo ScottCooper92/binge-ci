@@ -3,7 +3,10 @@ description: >
   Shared CI bootstrap — a JDK (21 unless the caller says otherwise), Gradle, the Android SDK,
   CI-only heap tuning, and the TMDB credentials that core/network reads from local.properties. Keeps the build
   and screenshot jobs from duplicating the same five steps. Caching and heap tuning
-  both adapt to the runner the job landed on, self-hosted or GitHub-hosted.
+  both adapt to the runner the job landed on, self-hosted or GitHub-hosted. A self-hosted runner can set
+  CI_SIZING_GB in its environment to a positive integer to size for no more than that many GB, when its
+  container cap includes headroom the build must not use. It only lowers the detected memory; unset, or
+  not a positive integer, it changes nothing. A hosted runner ignores it.
 
 inputs:
   tmdb-api-key:
@@ -74,8 +77,11 @@ runs:
         # /proc/meminfo is NOT namespaced: in a container it reports the HOST's RAM, not the
         # container's cap, so a capped runner sizes itself as though it had the whole machine and
         # the cgroup kills the daemon mid-build. Take the smaller of the two.
-        mem_gb=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1024 / 1024 ))
-        for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+        # The CI_SETUP_* paths are a seam for tools/test-ci-setup-sizing.sh and are unset in a real run.
+        mem_gb=$(( $(awk '/^MemTotal:/{print $2}' "${CI_SETUP_MEMINFO_PATH:-/proc/meminfo}" 2>/dev/null || echo 0) / 1024 / 1024 ))
+        cgroup_files=(/sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes)
+        if [ -n "${CI_SETUP_CGROUP_FILE:-}" ]; then cgroup_files=("$CI_SETUP_CGROUP_FILE"); fi
+        for f in "${cgroup_files[@]}"; do
           [ -r "$f" ] || continue
           limit=$(cat "$f" 2>/dev/null || echo "")
           # v2 writes the literal "max" when uncapped; v1 writes a number near 2^63, which
@@ -88,6 +94,22 @@ runs:
           fi
           break
         done
+        # A runner whose container cap includes headroom the build must not use (daemon native
+        # memory, a test JVM) says how much to size for. It only lowers: a larger value is the
+        # cap's business, and raising it here would size past what the container can give.
+        # A hosted runner keeps its own settings, so it never reads this.
+        if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ] && [ -n "${CI_SIZING_GB:-}" ]; then
+          case "$CI_SIZING_GB" in
+            *[!0-9]*|0*) echo "Ignoring CI_SIZING_GB='${CI_SIZING_GB}': not a positive integer.";;
+            *)
+              if [ "$CI_SIZING_GB" -lt "$mem_gb" ]; then
+                echo "sizing to CI_SIZING_GB=${CI_SIZING_GB} (detected ${mem_gb} GB)"
+                mem_gb=$CI_SIZING_GB
+              else
+                echo "CI_SIZING_GB=${CI_SIZING_GB} is not below the detected ${mem_gb} GB; sizing to ${mem_gb} GB."
+              fi;;
+          esac
+        fi
         # 0 means "not detected", deliberately unresolved here: the two consumers have OPPOSITE
         # safe directions. Undersizing the daemon heap crashes the JVM; oversizing the worker
         # count gets it OOM-killed. No single sentinel is safe for both, so each branch picks.
