@@ -548,7 +548,7 @@ jobs:
 
           # Every unmerged path must be a reference frame both sides changed (UU) or both added (AA). A frame
           # one side deleted has no copy to take.
-          frame='^(.*/)?screenshotTest[^/]*/reference/.+\.png$'
+          frame='^(.*/)?(screenshotTest|screenshots)[^/]*/reference/.+\.png$'
           status=$(git status --porcelain=v1 | grep -E '^(UU|AA) ' || true)
           classes=()
           for path in "${paths[@]}"; do

@@ -69,7 +69,7 @@ build() {
   (
     cd "$d/repo"
     git checkout -q -b main
-    ref=app/src/screenshotTestDebug/reference
+    ref=${FRAME_REF:-app/src/screenshotTestDebug/reference}
     mkdir -p $ref/com/ex/HomeTest $ref/com/ex/DetailTest
     for f in $ref/com/ex/HomeTest/a.png $ref/com/ex/HomeTest/b.png $ref/com/ex/DetailTest/c.png icon.png notes.txt; do frame "$f" base; done
     git add -A && git commit -q -m base && git push -q origin main
@@ -146,6 +146,20 @@ untouched() { # $1 case dir
   expect "  the merge is still in progress for the agent" 'git -C "$d/repo" rev-parse -q --verify MERGE_HEAD'
   expect "  and it says nothing was taken" '! grep -q taken "$d/out"'
 }
+
+echo "-- the screenshots test suite's reference directory"
+newref=app/src/screenshotsDefaultDebug/reference
+FRAME_REF=$newref build suite $newref/com/ex/HomeTest/a.png
+d=$work/suite
+run_step suite || fail "the step failed: $(tail -3 "$d/step.log")"
+expect "  reports it took the frames" 'grep -qx taken=true "$d/out"'
+expect "  the frame is the default branch frame" '[ "$(cat "$d/repo/$newref/com/ex/HomeTest/a.png")" = main ]'
+expect "  the recording is dispatched for the class" 'grep -qxF "gh workflow run record-screenshots.yml --ref feature/x -f ref=feature/x -f tests=com.ex.HomeTest" "$d/gh.log"'
+
+echo "-- a PNG under a look-alike directory"
+FRAME_REF=app/src/screenshotsDefaultDebug/refs build lookalike app/src/screenshotsDefaultDebug/refs/com/ex/HomeTest/a.png
+run_step lookalike || fail "the step failed"
+untouched lookalike
 
 echo "-- a frame and a source file conflict together"
 build mixed $ref/com/ex/HomeTest/a.png notes.txt
