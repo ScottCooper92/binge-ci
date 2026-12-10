@@ -275,8 +275,8 @@ is a `workflow_dispatch` with two inputs: the branch, and a Gradle `--tests` fil
 
 #### Screenshot-only merge conflicts
 
-When the default branch moves and a PR conflicts only in reference frames (`**/screenshotTest*/reference/**/*.png`,
-each changed or added on both sides), `author-conflicts.yml` does not ask the agent to pick between two images. It takes
+When the default branch moves and a PR conflicts only in reference frames (`**/screenshotTest*/reference/**/*.png` or, for AGP's screenshots test suite,
+`**/screenshots*/reference/**/*.png`, each changed or added on both sides), `author-conflicts.yml` does not ask the agent to pick between two images. It takes
 the default branch's copy of each frame, commits the merge, and pushes it with the author app's token, so CI starts. It
 then dispatches the consumer's `record-screenshots.yml` on the branch, with exactly the affected classes as the `tests`
 filter (a class is the directory above a frame, under `reference/<package path>/`), and posts one comment naming the
