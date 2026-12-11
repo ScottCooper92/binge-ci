@@ -1,0 +1,19 @@
+name: binge-ci pin only
+
+# One job of a consumer's pull-request workflow, or a workflow of its own. It posts the `binge-ci-pin-only` check run
+# on the PR head: `success` when the PR changes nothing but binge-ci pins (all to one tagged v1.0.N commit), `neutral`
+# otherwise. It never fails a PR. The consumer's bot-review caller passes `pin_only_check: binge-ci-pin-only` so a pin PR
+# that Renovate opened can merge past `hold` once this is green.
+#
+# The caller grants what the called workflow declares: a reusable workflow cannot hold more than its caller.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  pin-only:
+    uses: ScottCooper92/binge-ci/.github/workflows/binge-ci-pin-only.yml@v1

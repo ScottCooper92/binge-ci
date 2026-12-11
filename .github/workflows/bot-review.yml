@@ -262,6 +262,19 @@ on:
           for the unaddressed-feedback guard.
         type: boolean
         default: false
+      pin_only_check:
+        description: >
+          The name of the check run the `binge-ci-pin-only` workflow posts, normally `binge-ci-pin-only`. When set, a pull
+          request that carries `hold` may still merge if all of these hold: its author is `pin_only_author`; that check run
+          concluded `success` on the head being merged and was posted by the github-actions app; and the `hold` label was
+          applied by a bot. A person's `hold` always wins. Empty (the default) leaves `hold` absolute. Needs `auto_merge`;
+          every other guard still applies.
+        type: string
+        default: ''
+      pin_only_author:
+        description: The login of the bot that opens the pin pull requests, matched exactly. Used only with `pin_only_check`.
+        type: string
+        default: renovate[bot]
       unbuilt_paths_regex:
         description: >
           The regex form of `unbuilt_paths`, for the changed-file test. A second
@@ -1808,6 +1821,8 @@ jobs:
           VOUCHED: ${{ needs.resolve.outputs.vouched }}
           UNBUILT: ${{ needs.resolve.outputs.unbuilt }}
           MERGE_UNBUILT: ${{ inputs.merge_unbuilt }}
+          PIN_ONLY_CHECK: ${{ inputs.pin_only_check }}
+          PIN_ONLY_AUTHOR: ${{ inputs.pin_only_author }}
           UNBUILT_REGEX: ${{ inputs.unbuilt_paths_regex }}
           GOVERNED_SCRIPT: ${{ steps.governed.outputs.script }}
           REVIEW_GUIDE: ${{ inputs.review_guide_path }}
@@ -1923,7 +1938,16 @@ jobs:
 
           # An explicit escape hatch that beats everything below.
           labels=$(gh pr view "$PR" --json labels --jq '[.labels[].name] | join(",")')
-          echo ",$labels," | grep -q ",hold," && hold "the \`hold\` label is set."
+          if echo ",$labels," | grep -q ",hold,"; then
+            # The one exemption: a pull request that changes nothing but binge-ci pins, vouched for by the pin-only
+            # check, whose `hold` a bot applied. merge-guards.sh pin-only holds the three conditions. Unset by default.
+            if [ -n "$PIN_ONLY_CHECK" ] \
+               && [ "$("$GUARDS" pin-only "$PR" "$REVIEWED_SHA" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR")" = "yes" ]; then
+              echo "The hold label is set, but $PIN_ONLY_CHECK passed on this head and a bot applied the label - merging."
+            else
+              hold "the \`hold\` label is set."
+            fi
+          fi
 
           # The same rule as that label, for the one case the label cannot cover. An author bot's
           # edit to a governed path is now rebased onto the PR rather than discarded, and a PR that
