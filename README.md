@@ -334,11 +334,16 @@ the detected size lands on a rung that is too big, and raising the cap only move
 `CI_SIZING_GB` on the runner (not in a workflow) to a positive integer, and the action sizes for no more than
 that many GB.
 
-- It only lowers. A value at or above the detected memory is logged and changes nothing.
-- Unset, it does nothing. A value that is not a positive integer is logged and ignored.
+- It only lowers. A value at or above the detected memory is logged and changes nothing. The one exception is a
+  runner whose memory could not be read: it sizes to the value, since the operator's ceiling is all the step has.
+- Unset, it does nothing. A value that is not a positive integer, or that has a leading zero, is logged and ignored.
 - A GitHub-hosted runner never reads it.
-- The step logs `sizing to CI_SIZING_GB=N (detected M GB)` when it applies.
+- The step logs `sizing to CI_SIZING_GB=N (detected M GB)`, or `(memory not detected)`, when it applies.
 - `tools/test-ci-setup-sizing.sh` holds each of those cases.
+
+On a self-hosted runner `ci-setup` also reads `kotlin.daemon.jvmargs` from the project's `gradle.properties` and keeps
+it when its `-Xmx` is larger than the rung's, since the runner's user-level file would otherwise lower it. Only a plain
+`-Xmx<n>m` or `-Xmx<n>g` value is read; anything else is ignored. A hosted runner keeps its own heap.
 
 ## Layout
 
@@ -404,7 +409,11 @@ outside Gradle's cache, and a rate limit (HTTP 429) there fails every unit test 
   (`robolectric.dependency.repo.url`), so a cold run does not hit Central either. Offline is opt-in: `offline: true`
   (`robolectric_offline` on the workflow, `robolectric-offline` on `ci-setup`). Robolectric has no network fallback
   when offline, so the list must then name every android-all jar the build loads, for every SDK level, and change with
-  each Robolectric bump. Every JVM in the job then prints `Picked up JAVA_TOOL_OPTIONS` to stderr.
+  each Robolectric bump. Every JVM in the job then prints `Picked up JAVA_TOOL_OPTIONS` to stderr. Offline also needs
+  the restored entry to have been saved for the declared Robolectric version(s). After a bump the restore falls back
+  to the old version's entry, and a list that still names the old jars would pass the check and fail every test, so
+  that run stays online, warns, and fetches from the mirror; the default branch's next run saves an entry for the new
+  version. The flat directory holds every jar in the cache, not only the named ones.
   The jar names depend on the Robolectric version and the SDK levels a build tests, so the shared code cannot
   know them: a failing run's log names the artifact (`android-all-instrumented-<version>`), and the caller passes it as
   `robolectric_jars` (`robolectric-jars` on `ci-setup`). These are Robolectric's own properties; the first hosted run

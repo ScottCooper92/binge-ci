@@ -5,8 +5,9 @@ description: >
   and screenshot jobs from duplicating the same five steps. Caching and heap tuning
   both adapt to the runner the job landed on, self-hosted or GitHub-hosted. A self-hosted runner can set
   CI_SIZING_GB in its environment to a positive integer to size for no more than that many GB, when its
-  container cap includes headroom the build must not use. It only lowers the detected memory; unset, or
-  not a positive integer, it changes nothing. A hosted runner ignores it.
+  container cap includes headroom the build must not use. It only lowers the detected memory, except that a
+  runner whose memory is not detected takes it; unset, or not a positive integer, it changes nothing. A hosted
+  runner ignores it. On a self-hosted runner a larger kotlin.daemon.jvmargs -Xmx in the project's gradle.properties is kept.
 
 inputs:
   tmdb-api-key:
@@ -96,13 +97,20 @@ runs:
         done
         # A runner whose container cap includes headroom the build must not use (daemon native
         # memory, a test JVM) says how much to size for. It only lowers: a larger value is the
-        # cap's business, and raising it here would size past what the container can give.
+        # cap's business, and raising it here would size past what the container can give. The one case it
+        # raises is a runner whose memory could not be read at all.
         # A hosted runner keeps its own settings, so it never reads this.
         if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ] && [ -n "${CI_SIZING_GB:-}" ]; then
           case "$CI_SIZING_GB" in
-            *[!0-9]*|0*) echo "Ignoring CI_SIZING_GB='${CI_SIZING_GB}': not a positive integer.";;
+            *[!0-9]*) echo "Ignoring CI_SIZING_GB='${CI_SIZING_GB}': not a positive integer.";;
+            0*) echo "Ignoring CI_SIZING_GB='${CI_SIZING_GB}': it has to be a positive integer with no leading zero.";;
             *)
-              if [ "$CI_SIZING_GB" -lt "$mem_gb" ]; then
+              # An undetected runner (0) has no ceiling of its own, so the operator's is the best information
+              # the step has: take it rather than size for an unknown amount of memory.
+              if [ "$mem_gb" -eq 0 ]; then
+                echo "sizing to CI_SIZING_GB=${CI_SIZING_GB} (memory not detected)"
+                mem_gb=$CI_SIZING_GB
+              elif [ "$CI_SIZING_GB" -lt "$mem_gb" ]; then
                 echo "sizing to CI_SIZING_GB=${CI_SIZING_GB} (detected ${mem_gb} GB)"
                 mem_gb=$CI_SIZING_GB
               else
@@ -211,6 +219,28 @@ runs:
             echo "kotlin.daemon.jvmargs=-Xmx1g"
             echo "org.gradle.workers.max=2"
           } > "$GUH/gradle.properties"
+        fi
+        # The user-level file outranks the project's gradle.properties, so a consumer that asks for a bigger
+        # Kotlin daemon heap would get the rung's smaller one. Keep the larger of the two. Only a plain
+        # `-Xmx<n>m|g` value is read, and a hosted runner keeps its own settings, as above. The CI_SETUP_* path
+        # is a seam for tools/test-ci-setup-sizing.sh.
+        if [ "${{ steps.runner.outputs.hosted }}" != "true" ]; then
+          xmx_mb() { # prints the heap of a `-Xmx<n>m|g` value in MB, or nothing for any other value
+            [[ $1 =~ ^-Xmx([0-9]+)([mMgG])$ ]] || return 0
+            case "${BASH_REMATCH[2]}" in [gG]) echo $(( ${BASH_REMATCH[1]} * 1024 ));; *) echo "${BASH_REMATCH[1]}";; esac
+          }
+          project_props="${CI_SETUP_PROJECT_PROPERTIES:-gradle.properties}"
+          project_value=""
+          if [ -r "$project_props" ]; then
+            project_value=$(sed -nE 's/^[[:space:]]*kotlin\.daemon\.jvmargs[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' "$project_props" | tail -n 1)
+          fi
+          own_value=$(sed -n 's/^kotlin\.daemon\.jvmargs=//p' "$GUH/gradle.properties")
+          project_mb=$(xmx_mb "$project_value")
+          own_mb=$(xmx_mb "$own_value")
+          if [ -n "$project_mb" ] && [ -n "$own_mb" ] && [ "$project_mb" -gt "$own_mb" ]; then
+            echo "The project asks for kotlin.daemon.jvmargs=${project_value}, more than this runner's ${own_value}: keeping the project's."
+            sed -i "s/^kotlin\.daemon\.jvmargs=.*/kotlin.daemon.jvmargs=${project_value}/" "$GUH/gradle.properties"
+          fi
         fi
         echo "Gradle tuning written to $GUH/gradle.properties:"
         cat "$GUH/gradle.properties"

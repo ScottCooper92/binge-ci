@@ -89,11 +89,45 @@ check_runner "a CI_SIZING_GB above the detected memory changes nothing" self-hos
 check_runner "a CI_SIZING_GB equal to the detected memory changes nothing" self-hosted 8 8 8 1
 check_runner "a non-numeric CI_SIZING_GB is ignored" self-hosted 32 lots 32 1
 check_runner "a zero CI_SIZING_GB is ignored" self-hosted 32 0 32 1
+check_runner "a CI_SIZING_GB with a leading zero is ignored" self-hosted 32 08 32 1
+check_runner "an undetected runner takes CI_SIZING_GB" self-hosted 0 8 8 1
+check_runner "an undetected runner with no CI_SIZING_GB stays undetected" self-hosted 0 "" 0 0
+check_runner "an undetected runner ignores a junk CI_SIZING_GB" self-hosted 0 lots 0 1
 check_runner "a negative CI_SIZING_GB is ignored" self-hosted 32 -4 32 1
 check_runner "a decimal CI_SIZING_GB is ignored" self-hosted 32 10.5 32 1
 check_runner "a hosted runner never reads CI_SIZING_GB" github-hosted 32 10 32 0
+grep -q 'CI_SIZING_GB=8 (memory not detected)' "$work/runner-self-hosted-0-8/log" \
+  && pass "the undetected line says so" || fail "the undetected sizing line is missing or wrong"
+grep -q "leading zero" "$work/runner-self-hosted-32-08/log" \
+  && pass "a leading zero is named as such" || fail "the leading-zero message is wrong"
 grep -q 'sizing to CI_SIZING_GB=10 (detected 32 GB)' "$work/runner-self-hosted-32-10/log" \
   && pass "the sizing line names both values" || fail "the sizing line is missing or wrong"
+
+# A consumer's own Kotlin daemon heap is never lowered: the larger of the rung's and the project's is kept, on a
+# self-hosted runner only, and only for a plain -Xmx value.
+kotlin_heap() { # $1 hosted, $2 memory, $3 the project's gradle.properties line (may be empty)
+  local dir="$work/kotlin-$1-$2-$RANDOM"
+  mkdir -p "$dir/proj"
+  if [ -n "$3" ]; then printf '%s\n' "org.gradle.parallel=true" "$3" > "$dir/proj/gradle.properties"; fi
+  sed "s/\${{ steps.runner.outputs.mem_gb }}/$2/g; s/\${{ steps.runner.outputs.hosted }}/$1/g" "$work/tune.sh" > "$dir/tune.sh"
+  (cd "$dir/proj" && GRADLE_USER_HOME="$dir/gradle" bash "$dir/tune.sh" > /dev/null)
+  sed -n 's/^kotlin.daemon.jvmargs=//p' "$dir/gradle/gradle.properties"
+}
+check_kotlin() { # $1 description, $2 hosted, $3 memory, $4 project line, $5 expected
+  local got
+  got=$(kotlin_heap "$2" "$3" "$4")
+  [ "$got" = "$5" ] && pass "$1" || fail "$1: expected '$5', got '$got'"
+}
+check_kotlin "no project setting keeps the rung's heap" false 8 "" "-Xmx768m"
+check_kotlin "a larger project heap is kept on the small rung" false 8 "kotlin.daemon.jvmargs=-Xmx2g" "-Xmx2g"
+check_kotlin "a larger project heap is kept on the middle rung, in MB" false 16 "kotlin.daemon.jvmargs=-Xmx1536m" "-Xmx1536m"
+check_kotlin "a larger project heap is kept on the large rung" false 32 "kotlin.daemon.jvmargs = -Xmx3g" "-Xmx3g"
+check_kotlin "a larger project heap is kept on an undetected runner" false 0 "kotlin.daemon.jvmargs=-Xmx4g" "-Xmx4g"
+check_kotlin "a smaller project heap does not lower the rung's" false 32 "kotlin.daemon.jvmargs=-Xmx512m" "-Xmx2g"
+check_kotlin "an equal project heap changes nothing" false 16 "kotlin.daemon.jvmargs=-Xmx1g" "-Xmx1g"
+check_kotlin "a project value with other options is not read" false 8 "kotlin.daemon.jvmargs=-Xmx4g -XX:+UseParallelGC" "-Xmx768m"
+check_kotlin "a project value that is not a plain -Xmx is not read" false 8 "kotlin.daemon.jvmargs=-Xms4g" "-Xmx768m"
+check_kotlin "a hosted runner keeps its own heap" true 8 "kotlin.daemon.jvmargs=-Xmx4g" "-Xmx1g"
 
 props=$(cat "$work/home-false-8/gradle/gradle.properties")
 for opt in "-XX:MaxMetaspaceSize=768m" "-XX:+UseParallelGC" "-XX:+HeapDumpOnOutOfMemoryError"; do

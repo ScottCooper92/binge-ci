@@ -31,8 +31,9 @@ inputs:
       Opt in with `true` to make Robolectric run fully offline when every jar named in `jars` is present after the
       restore and the fetch, so a cache hit never contacts Maven Central. Offline Robolectric has no network
       fallback, so `jars` must then name every android-all jar the build loads, at every SDK level. `false` (the
-      default) leaves Robolectric to find its own jars, from the mirror. Nothing offline is set when `jars` is empty
-      or a named jar is missing.
+      default) leaves Robolectric to find its own jars, from the mirror. Nothing offline is set when `jars` is empty,
+      a named jar is missing, or the restored entry was not saved for the declared Robolectric version(s) (a bump the
+      list did not follow).
     required: false
     default: 'false'
 
@@ -140,6 +141,13 @@ runs:
     # properties. It is appended to, never replaced, so a caller's own options survive. Offline only when every named
     # jar is here: a partial cache set offline would fail a test that would otherwise have fetched the rest. The flat
     # directory is what robolectric.dependency.dir reads, `<artifact>-<version>.jar` with no Maven layout.
+    #
+    # Two more conditions, both for a Robolectric bump the caller's `jars` list did not follow (a Renovate pull request
+    # does not edit it). The restore then falls back to an entry for the old version, whose old jars are all present, and
+    # offline would have the new Robolectric ask for jars that are not in the flat directory: every test fails with
+    # initializationError and nothing says why. So offline needs a restored entry saved for the declared versions, and the
+    # flat directory holds every jar in the cache, not only the named ones, since the entry that run saves also holds the
+    # jars the new version fetched.
     - name: Use the jars offline when all of them are here
       id: offline
       if: inputs.jars != '' && steps.find.outputs.versions != ''
@@ -148,6 +156,9 @@ runs:
         JARS: ${{ inputs.jars }}
         MIRROR: ${{ inputs.mirror }}
         OFFLINE: ${{ inputs.offline }}
+        VERSIONS: ${{ steps.find.outputs.versions }}
+        MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        OS: ${{ runner.os }}
       run: |
         set -euo pipefail
         mirror=${MIRROR:-https://maven-central.storage-download.googleapis.com/maven2}
@@ -166,7 +177,16 @@ runs:
           jar="$root/$artifact/$version/$artifact-$version.jar"
           if [ -s "$jar" ]; then ln -sfn "$jar" "$flat/$artifact-$version.jar"; else complete=false; fi
         done <<<"$JARS"
-        if [ "$OFFLINE" = true ] && [ "$complete" = true ]; then
+        # Every jar in the cache, named or not. A named jar's link wins: ln -n leaves an existing one in place.
+        while IFS= read -r -d '' jar; do
+          ln -sn "$jar" "$flat/$(basename "$jar")" 2>/dev/null || true
+        done < <(find "$root" -type f -name '*.jar' -print0 2>/dev/null | LC_ALL=C sort -z)
+        for_declared=false
+        case "$MATCHED_KEY" in "robolectric-${OS}-${VERSIONS}-"*) for_declared=true;; esac
+        if [ "$OFFLINE" = true ] && [ "$complete" = true ] && [ "$for_declared" = false ]; then
+          echo "::warning::Not running Robolectric offline: the cache entry restored (${MATCHED_KEY:-none}) was not saved for Robolectric ${VERSIONS}, so the jars list may still name the previous version's. Update robolectric_jars; this run fetches from the mirror and the default branch's next run saves an entry for ${VERSIONS}."
+        fi
+        if [ "$OFFLINE" = true ] && [ "$complete" = true ] && [ "$for_declared" = true ]; then
           opts="-Drobolectric.offline=true -Drobolectric.dependency.dir=$flat"
           echo "Every named jar is here: Robolectric runs offline."
         else

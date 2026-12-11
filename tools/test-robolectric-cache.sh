@@ -210,7 +210,8 @@ expect "several jars, one per line, are all fetched" '[ "$(wc -l < "$work/curl.l
 offline() { # $1 home, $2 jars, rest env
   local home=$1 jars=$2; shift 2
   mkdir -p "$home"; : > "$work/genv"
-  env -i PATH="$PATH" HOME="$home" JARS="$jars" OFFLINE=true GITHUB_ENV="$work/genv" "$@" bash "$work/offline.sh" > "$work/offline.out" 2>&1
+  env -i PATH="$PATH" HOME="$home" JARS="$jars" OFFLINE=true VERSIONS=4.14.1 OS=Linux MATCHED_KEY=robolectric-Linux-4.14.1-abc123abc123 \
+    GITHUB_ENV="$work/genv" "$@" bash "$work/offline.sh" > "$work/offline.out" 2>&1
 }
 two="$jar
 android-all:13-robolectric-9030017-i2"
@@ -220,6 +221,18 @@ expect "a complete set runs Robolectric offline" 'grep -q "^JAVA_TOOL_OPTIONS=-D
 expect "from a flat directory of <artifact>-<version>.jar" '[ -s "$work/o1/.m2/robolectric-offline/android-all-instrumented-14-robolectric-10818077-i7.jar" ] && [ -s "$work/o1/.m2/robolectric-offline/android-all-13-robolectric-9030017-i2.jar" ]'
 offline "$work/o1" "$two" JAVA_TOOL_OPTIONS=-Xmx1g || fail "the offline step failed with options already set"
 expect "a caller's own JAVA_TOOL_OPTIONS are kept, and ours added after them" 'grep -q "^JAVA_TOOL_OPTIONS=-Xmx1g -Drobolectric.offline=true " "$work/genv"'
+# A bump the jars list did not follow (#449): the restore fell back to the old version's entry, whose jars are all here.
+offline "$work/o1" "$two" MATCHED_KEY=robolectric-Linux-4.13-abc123abc123 || fail "the offline step failed on an entry for another version"
+expect "an entry saved for another Robolectric version does not run offline, though every named jar is here" '! grep -q "robolectric.offline" "$work/genv" && grep -q "dependency.repo.url" "$work/genv" && grep -q "::warning::Not running Robolectric offline" "$work/offline.out"'
+offline "$work/o1" "$two" MATCHED_KEY= || fail "the offline step failed on a cache miss"
+expect "a cache miss does not run offline either" '! grep -q "robolectric.offline" "$work/genv"'
+offline "$work/o1" "$two" VERSIONS=4.14 MATCHED_KEY=robolectric-Linux-4.14.1-abc123abc123 || fail "the offline step failed on a longer version"
+expect "4.14 does not take an entry saved for 4.14.1" '! grep -q "robolectric.offline" "$work/genv"'
+# The entry the new version's first default-branch run saves holds the old jars and the new ones; the list still names the old.
+mkdir -p "$work/o1/.m2/repository/org/robolectric/android-all-instrumented/14-robolectric-NEW-i8"
+printf 'jar' > "$work/o1/.m2/repository/org/robolectric/android-all-instrumented/14-robolectric-NEW-i8/android-all-instrumented-14-robolectric-NEW-i8.jar"
+offline "$work/o1" "$two" || fail "the offline step failed on a stale list"
+expect "a jar the list does not name, but the cache holds, is in the flat directory" '[ -s "$work/o1/.m2/robolectric-offline/android-all-instrumented-14-robolectric-NEW-i8.jar" ] && grep -q "robolectric.offline=true" "$work/genv"'
 fetch "$work/o2" "$jar" || fail "the fetch for the partial case failed"
 offline "$work/o2" "$two" || fail "the offline step failed on a partial set"
 expect "a set with a jar missing is not offline" '! grep -q "robolectric.offline" "$work/genv"'
