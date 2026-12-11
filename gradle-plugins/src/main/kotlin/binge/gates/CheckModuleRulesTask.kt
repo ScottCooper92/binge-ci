@@ -8,10 +8,16 @@ import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.work.DisableCachingByDefault
 
@@ -32,14 +38,16 @@ abstract class CheckModuleRulesTask : DefaultTask() {
     @get:Input
     abstract val requireEveryProject: Property<Boolean>
 
-    // Resolved lazily, at execution. Not an input: the task has no outputs, so it is never up to date.
-    @get:Internal
-    abstract val roots: ListProperty<ResolvedComponentResult>
+    // One report per project, written by that project's own task: this task resolves nothing, and so never touches
+    // another project's configurations without its lock.
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val reports: ConfigurableFileCollection
 
     @TaskAction
     fun check() {
         val unresolved = mutableListOf<String>()
-        val graphs = graphsOf(roots.get(), unresolved)
+        val graphs = reports.files.sortedBy { it.path }.flatMap { readReport(it.readLines(), unresolved) }
         if (unresolved.isNotEmpty()) {
             // A classpath that did not resolve shows only part of what a module sees, which is how a ban is missed.
             throw GradleException(
@@ -58,6 +66,80 @@ abstract class CheckModuleRulesTask : DefaultTask() {
                 "\nChange the dependency, or change moduleRules if the layering is meant to move.",
         )
     }
+}
+
+/**
+ * Resolves the classpaths of the project it is registered in and writes what the check needs from them.
+ *
+ * It runs in the project that owns the configurations, so Gradle holds that project's lock while they resolve, which
+ * a parallel build needs. It has no inputs a hash could cover, so it runs every time.
+ */
+@DisableCachingByDefault(because = "Reads resolved classpaths; its result is not worth caching.")
+abstract class ModuleGraphReportTask : DefaultTask() {
+    @get:Internal
+    abstract val roots: ListProperty<ResolvedComponentResult>
+
+    @get:OutputFile
+    abstract val report: RegularFileProperty
+
+    init {
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    fun write() {
+        val unresolved = mutableListOf<String>()
+        val graphs = graphsOf(roots.get(), unresolved)
+        report.get().asFile.writeText(writeReport(graphs, unresolved))
+    }
+}
+
+// The report is one record per line, fields separated by a tab. A coordinate, a path or a display name holds none.
+private const val SEP = "\t"
+
+internal fun writeReport(
+    graphs: List<ModuleGraph>,
+    unresolved: List<String>,
+): String =
+    buildString {
+        graphs.forEach { g ->
+            append("P").append(SEP).append(g.path).append('\n')
+            g.projectDependencies.sorted().forEach { append("D").append(SEP).append(it).append('\n') }
+            g.coordinates.toSortedMap().forEach { (coordinate, via) ->
+                append("C").append(SEP).append(coordinate).append(SEP).append(via).append('\n')
+            }
+        }
+        unresolved.forEach { append("U").append(SEP).append(it).append('\n') }
+    }
+
+internal fun readReport(
+    lines: List<String>,
+    unresolved: MutableList<String>,
+): List<ModuleGraph> {
+    val graphs = mutableListOf<ModuleGraph>()
+    var path: String? = null
+    var deps = mutableSetOf<String>()
+    var coordinates = mutableMapOf<String, String>()
+    fun flush() {
+        path?.let { graphs += ModuleGraph(it, deps, coordinates) }
+        deps = mutableSetOf()
+        coordinates = mutableMapOf()
+    }
+    lines.filter { it.isNotEmpty() }.forEach { line ->
+        val f = line.split(SEP)
+        when (f[0]) {
+            "P" -> {
+                flush()
+                path = f[1]
+            }
+            "D" -> deps += f[1]
+            "C" -> coordinates[f[1]] = f[2]
+            "U" -> unresolved += f[1]
+            else -> error("Unreadable module graph report line: $line")
+        }
+    }
+    flush()
+    return graphs
 }
 
 /**

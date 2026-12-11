@@ -2,6 +2,7 @@ package binge.gates
 
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.internal.PluginUnderTestMetadataReading
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -312,5 +313,78 @@ class ModuleRulesFunctionalTest {
         val again = runner("check", "--configuration-cache").build().output
 
         assertTrue(again.contains("Reusing configuration cache"), again)
+    }
+
+    /** A build with an Android application module, which has the per-variant classpaths another project must not resolve. */
+    private fun androidBuild(appDependencies: String) {
+        val sdk =
+            checkNotNull(System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")) {
+                "This test needs an Android SDK: set ANDROID_HOME."
+            }
+        write("settings.gradle.kts", "rootProject.name = \"sample\"\ninclude(\"contracts\", \"data\", \"app\")\n")
+        write(
+            "build.gradle.kts",
+            """
+            plugins { id("binge.gates.module-rules") }
+            allprojects {
+                repositories {
+                    maven { url = uri("${File(root, "repo").toURI()}") }
+                    maven("https://maven-central.storage-download.googleapis.com/maven2/")
+                    google()
+                    mavenCentral()
+                }
+            }
+            $layers
+            """.trimIndent(),
+        )
+        write("contracts/build.gradle.kts", "plugins { `java-library` }")
+        write("data/build.gradle.kts", "plugins { `java-library` }\ndependencies { api(project(\":contracts\")) }")
+        write(
+            "app/build.gradle.kts",
+            """
+            plugins { id("com.android.application") }
+            android {
+                namespace = "sample"
+                compileSdk = 37
+                defaultConfig { applicationId = "sample.app"; minSdk = 26 }
+            }
+            dependencies { $appDependencies }
+            """.trimIndent(),
+        )
+        write("app/src/main/AndroidManifest.xml", "<manifest />\n")
+        write("local.properties", "sdk.dir=${File(sdk).invariantSeparatorsPath}\n")
+        write("gradle.properties", "org.gradle.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=1g\nandroid.useAndroidX=true\n")
+    }
+
+    private fun androidRunner(vararg args: String): GradleRunner =
+        GradleRunner
+            .create()
+            .withProjectDir(root)
+            .withPluginClasspath(
+                PluginUnderTestMetadataReading.readImplementationClasspath() +
+                    System.getProperty("testKitAndroid").split(File.pathSeparator).map(::File),
+            ).withArguments(*args, "--parallel", "--configuration-cache", "--stacktrace")
+
+    @Test
+    fun `an Android application module passes in a parallel build with the configuration cache`() {
+        library("com.acme.ui", "widgets")
+        androidBuild("""implementation(project(":data")); implementation("com.acme.ui:widgets:1.0")""")
+
+        val out = androidRunner("checkModuleRules").build().output
+
+        assertFalse(out.contains("without an exclusive lock"), out)
+    }
+
+    @Test
+    fun `an Android application module's violation fails in a parallel build with the same message`() {
+        library("com.acme.ui", "widgets")
+        androidBuild("""implementation(project(":data"))""")
+        write("build.gradle.kts", File(root, "build.gradle.kts").readText().replace("""mayDependOn("data", "contracts")""", """mayDependOn("contracts")"""))
+
+        val out = androidRunner("checkModuleRules").buildAndFail().output
+
+        assertTrue(out.contains(":app (app) depends on :data (data)"), out)
+        assertTrue(out.contains("A app module may depend on: app, contracts."), out)
+        assertFalse(out.contains("without an exclusive lock"), out)
     }
 }
