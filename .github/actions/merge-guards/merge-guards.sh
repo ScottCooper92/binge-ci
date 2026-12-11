@@ -177,13 +177,14 @@ buildable() {
 # so it is lifted only when a bot put it there, read from the latest `labeled` event. Anything unreadable is `no`,
 # and a failed read exits non-zero so a caller under `set -e` fails closed.
 pin_only() {
-  local pr=$1 sha=$2 check=$3 author=$4 login ok labeled
+  local pr=$1 sha=$2 check=$3 author=$4 login ok labeled held
   login=$(gh api "repos/${GH_REPO}/pulls/${pr}" --jq '.user.login + "|" + .user.type')
   [ "$login" = "${author}|Bot" ] || { echo no; return 0; }
   ok=$(gh api --method GET "repos/${GH_REPO}/commits/${sha}/check-runs" -f check_name="$check" -f per_page=100 \
     | jq --arg sha "$sha" '[.check_runs[] | select(.head_sha == $sha and .conclusion == "success" and .app.slug == "github-actions")] | length')
   [ "${ok:-0}" != "0" ] || { echo no; return 0; }
-  if gh api "repos/${GH_REPO}/issues/${pr}" --jq '[.labels[].name] | index("hold") != null' | grep -qx true; then
+  held=$(gh api "repos/${GH_REPO}/issues/${pr}" --jq '[.labels[].name] | index("hold") != null')
+  if [ "$held" = true ]; then
     labeled=$(gh api "repos/${GH_REPO}/issues/${pr}/events?per_page=100" --paginate \
       --jq '.[] | select(.event == "labeled" and .label.name == "hold") | (.actor.type // "unknown")' | tail -n 1)
     [ "$labeled" = "Bot" ] || { echo no; return 0; }
@@ -218,5 +219,5 @@ case "$cmd" in
   buildable) [ "$#" -eq 1 ] || { echo "usage: $0 buildable <regex>" >&2; exit 2; }; buildable "$@" ;;
   pin-only) [ "$#" -eq 4 ] || { echo "usage: $0 pin-only <pr> <head_sha> <check_name> <author>" >&2; exit 2; }; pin_only "$@" ;;
   merge) [ "$#" -eq 3 ] || { echo "usage: $0 merge <pr> <merge_method> <head_sha>" >&2; exit 2; }; merge "$@" ;;
-  *) echo "usage: $0 {method|governed|feedback|files|buildable|merge} ..." >&2; exit 2 ;;
+  *) echo "usage: $0 {method|governed|feedback|files|buildable|pin-only|merge} ..." >&2; exit 2 ;;
 esac

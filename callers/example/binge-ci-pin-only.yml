@@ -1,6 +1,7 @@
 name: binge-ci pin only
 
-# One job of a consumer's pull-request workflow, or a workflow of its own. It posts the `binge-ci-pin-only` check run
+# Best as one job of the pull-request workflow that bot-review waits on: a workflow of its own is not ordered before
+# that run, so the merge gate can find no check on the head and hold. It posts the `binge-ci-pin-only` check run
 # on the PR head: `success` when the PR changes nothing but binge-ci pins (all to one tagged v1.0.N commit), `neutral`
 # otherwise. It never fails a PR. The consumer's bot-review caller passes `pin_only_check: binge-ci-pin-only` so a pin PR
 # that Renovate opened can merge past `hold` once this is green.

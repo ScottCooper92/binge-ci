@@ -72,7 +72,7 @@ for i in "${!args[@]}"; do [ "${args[$i]}" = "--jq" ] && jq_filter="${args[$((i 
 case "$*" in
   *"/check-runs"*) src=$FIX_CHECKS ;;
   *"/issues/7/events"*) src=$FIX_EVENTS ;;
-  *"/issues/7"*) src=$FIX_LABELS ;;
+  *"/issues/7"*) [ -z "${FIX_FAIL_LABELS:-}" ] || { echo "HTTP 502" >&2; exit 1; }; src=$FIX_LABELS ;;
   *"/pulls/7"*) src=$FIX_PR ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
@@ -111,7 +111,12 @@ echo '[{"event":"labeled","label":{"name":"agent"},"actor":{"type":"User"}},{"ev
 pin_case "a person labelled something else, a bot labelled hold" yes
 echo '[]' > "$stub/events.json"
 pin_case "hold with no event to say who applied it" no
-# An unreadable answer is an error, not a yes.
+# An unreadable answer is an error, not a yes. The label read is one of them: it must not skip the who-applied check.
+echo '[{"event":"labeled","label":{"name":"hold"},"actor":{"type":"User"}}]' > "$stub/events.json"
+checks "$sha" success github-actions
+echo '{"labels":[{"name":"hold"}]}' > "$stub/labels.json"
+got=$(FIX_FAIL_LABELS=1 PATH="$stub:$PATH" bash "$guards" pin-only 7 "$sha" binge-ci-pin-only 'renovate[bot]' 2>/dev/null) && rc=0 || rc=$?
+if [ "$rc" != 0 ] && [ "$got" != yes ]; then echo "ok    pin-only: an unreadable label read fails closed"; else echo "FAIL  pin-only: a failed label read answered [$got], exit $rc"; failures=1; fi
 echo 'not json' > "$stub/checks.json"
 if PATH="$stub:$PATH" bash "$guards" pin-only 7 "$sha" binge-ci-pin-only 'renovate[bot]' > /dev/null 2>&1; then
   echo "FAIL  pin-only: an unreadable check list answered"; failures=1
@@ -128,6 +133,7 @@ t = open(sys.argv[1]).read()
 inp = re.search(r"\n      pin_only_check:\n(.*?)\n      pin_only_author:", t, re.S).group(1)
 assert "default: ''" in inp, "pin_only_check must be off by default"
 assert t.count('"$GUARDS" pin-only "$PR" "$REVIEWED_SHA" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR"') == 1
+assert t.count('"$GUARDS" pin-only "$pr" "$head" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR"') == 1, "the release sweep must apply the exemption"
 assert t.count('hold "the \\`hold\\` label is set."') == 1
 assert 'if [ -n "$PIN_ONLY_CHECK" ]' in t
 PY

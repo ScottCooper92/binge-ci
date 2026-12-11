@@ -1945,7 +1945,11 @@ jobs:
                && [ "$("$GUARDS" pin-only "$PR" "$REVIEWED_SHA" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR")" = "yes" ]; then
               echo "The hold label is set, but $PIN_ONLY_CHECK passed on this head and a bot applied the label - merging."
             else
-              hold "the \`hold\` label is set."
+              if [ -n "$PIN_ONLY_CHECK" ]; then
+                hold "the \`hold\` label is set. The $PIN_ONLY_CHECK exemption was checked and does not apply: the check is missing or not green on this head, the PR is not the pin bot's, or a person applied \`hold\`."
+              else
+                hold "the \`hold\` label is set."
+              fi
             fi
           fi
 
@@ -2337,6 +2341,8 @@ jobs:
           DEFAULT_BRANCH: ${{ inputs.default_branch }}
           HELD_LABEL: ${{ inputs.held_label }}
           MERGE_METHOD: ${{ inputs.merge_method }}
+          PIN_ONLY_CHECK: ${{ inputs.pin_only_check }}
+          PIN_ONLY_AUTHOR: ${{ inputs.pin_only_author }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GUARDS: ${{ steps.guards.outputs.script }}
           GH_RETRY: ${{ steps.guards.outputs.retry }}
@@ -2382,7 +2388,14 @@ jobs:
             labels=$(jq -r '[.labels[].name] | join(",")' <<<"$view")
 
             echo ",$labels," | grep -qF ",${AGENT_LABEL}," || { echo "#$pr: no '$AGENT_LABEL' label."; unmark "$pr"; return 0; }
-            echo ",$labels," | grep -q ",hold," && { echo "#$pr: carries hold."; unmark "$pr"; return 0; }
+            # The merge gate's one exemption from `hold`, so the sweep merges what the gate said it would.
+            # Assigned before the test: a failed read inside `[ "$(…)" = … ]` is not caught by `set -e`.
+            if echo ",$labels," | grep -q ",hold,"; then
+              pin_only=no
+              [ -z "$PIN_ONLY_CHECK" ] || pin_only=$("$GUARDS" pin-only "$pr" "$head" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR")
+              [ "$pin_only" = "yes" ] || { echo "#$pr: carries hold."; unmark "$pr"; return 0; }
+              echo "#$pr: carries hold, but $PIN_ONLY_CHECK passed on this head and a bot applied the label."
+            fi
             [ "$(jq -r .baseRefName <<<"$view")" = "$DEFAULT_BRANCH" ] \
               || { echo "#$pr: no longer targets $DEFAULT_BRANCH."; unmark "$pr"; return 0; }
 
