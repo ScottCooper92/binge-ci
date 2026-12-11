@@ -1,0 +1,68 @@
+name: binge-ci pin only
+
+# Says, as a check run on the pull request's head, whether the PR changes nothing but its binge-ci pins: the
+# `uses: ScottCooper92/binge-ci/...@<sha> # v1.0.N` lines and the `binge-ci` submodule, all to one commit that a
+# `v1.0.N` tag names on binge-ci's main. The logic is the `pin-only` action, tested by tools/test-pin-only.sh.
+#
+# It reports, it does not gate. The check run is `success` for a pure pin and `neutral` for everything else, so an
+# ordinary PR never goes red on it, and a run that could not read what it needs is `neutral` too: the answer that
+# keeps the normal merge rules. bot-review's `pin_only_check` input reads this check run to let a pin PR past `hold`
+# (merge-guards.sh pin-only), and only for the bot that opens pin PRs and only when a bot applied the label.
+#
+# Call it from a `pull_request` workflow. The caller grants `contents: read` and `checks: write`: a reusable workflow
+# cannot hold more than its caller. A PR can edit the caller, so a success from here is never enough alone; that is
+# why the merge side also checks the PR's author.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: runs-on, as a JSON array string.
+        type: string
+        default: '["ubuntu-latest"]'
+      check_name:
+        description: The check run's name. bot-review's `pin_only_check` has to match it.
+        type: string
+        default: binge-ci-pin-only
+      submodule_path:
+        description: The path of the binge-ci submodule in the calling repository.
+        type: string
+        default: binge-ci
+      timeout_minutes:
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  pin-only:
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      # The whole history and no submodules: the action reads files and the gitlink through git, and needs both commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Are the changes only pins?
+        id: pin
+        uses: ScottCooper92/binge-ci/.github/actions/pin-only@v1.0.67
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: ${{ github.event.pull_request.head.sha }}
+          submodule_path: ${{ inputs.submodule_path }}
+      # Whatever happened above: a run that failed before answering still has to say so, as neutral.
+      - name: Report on the pull request
+        if: always()
+        uses: ScottCooper92/binge-ci/.github/actions/pr-check-run@v1.0.67
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          sha: ${{ github.event.pull_request.head.sha }}
+          name: ${{ inputs.check_name }}
+          conclusion: ${{ steps.pin.outputs.pin_only == 'true' && 'success' || 'neutral' }}
+          title: ${{ steps.pin.outputs.pin_only == 'true' && format('Only binge-ci pins, all to {0}', steps.pin.outputs.version) || 'Not a pin-only change' }}
+          summary: ${{ steps.pin.outputs.reason || 'The check did not finish, so the normal merge rules apply.' }}
+          details-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

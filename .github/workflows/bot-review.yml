@@ -262,6 +262,21 @@ on:
           for the unaddressed-feedback guard.
         type: boolean
         default: false
+      pin_only_check:
+        description: >
+          The name of the check run the `binge-ci-pin-only` workflow posts, normally `binge-ci-pin-only`. When set, a pull
+          request that carries `hold` may still merge if all of these hold: its author is `pin_only_author`; that check run
+          concluded `success` on the head being merged and was posted by the github-actions app; and the `hold` label was
+          applied by a bot. A person's `hold` always wins. Empty (the default) leaves `hold` absolute. Needs `auto_merge`;
+          every other guard still applies. The reviewer app's installation needs Workflows (read and write) for the merge,
+          because a pin PR edits workflow files; without it the merge is refused and the run fails on each pin PR. The check
+          run is read with the workflow's own token, so the caller's job needs `checks: read` (its `checks: write` covers it).
+        type: string
+        default: ''
+      pin_only_author:
+        description: The login of the bot that opens the pin pull requests, matched exactly. Used only with `pin_only_check`.
+        type: string
+        default: renovate[bot]
       unbuilt_paths_regex:
         description: >
           The regex form of `unbuilt_paths`, for the changed-file test. A second
@@ -1808,6 +1823,8 @@ jobs:
           VOUCHED: ${{ needs.resolve.outputs.vouched }}
           UNBUILT: ${{ needs.resolve.outputs.unbuilt }}
           MERGE_UNBUILT: ${{ inputs.merge_unbuilt }}
+          PIN_ONLY_CHECK: ${{ inputs.pin_only_check }}
+          PIN_ONLY_AUTHOR: ${{ inputs.pin_only_author }}
           UNBUILT_REGEX: ${{ inputs.unbuilt_paths_regex }}
           GOVERNED_SCRIPT: ${{ steps.governed.outputs.script }}
           REVIEW_GUIDE: ${{ inputs.review_guide_path }}
@@ -1923,7 +1940,22 @@ jobs:
 
           # An explicit escape hatch that beats everything below.
           labels=$(gh pr view "$PR" --json labels --jq '[.labels[].name] | join(",")')
-          echo ",$labels," | grep -q ",hold," && hold "the \`hold\` label is set."
+          if echo ",$labels," | grep -q ",hold,"; then
+            # The one exemption: a pull request that changes nothing but binge-ci pins, vouched for by the pin-only
+            # check, whose `hold` a bot applied. merge-guards.sh pin-only holds the three conditions. Unset by default.
+            # Assigned before the test: a failed read inside `[ "$(…)" = … ]` is not caught by `set -e`.
+            pin_only=no
+            [ -z "$PIN_ONLY_CHECK" ] || pin_only=$("$GUARDS" pin-only "$PR" "$REVIEWED_SHA" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR")
+            if [ "$pin_only" = "yes" ]; then
+              echo "The hold label is set, but $PIN_ONLY_CHECK passed on this head and a bot applied the label - merging."
+            else
+              if [ -n "$PIN_ONLY_CHECK" ]; then
+                hold "the \`hold\` label is set. The $PIN_ONLY_CHECK exemption was checked and does not apply: the check is missing or not green on this head, the PR is not the pin bot's, or a person applied \`hold\`, or a read failed."
+              else
+                hold "the \`hold\` label is set."
+              fi
+            fi
+          fi
 
           # The same rule as that label, for the one case the label cannot cover. An author bot's
           # edit to a governed path is now rebased onto the PR rather than discarded, and a PR that
@@ -2313,6 +2345,8 @@ jobs:
           DEFAULT_BRANCH: ${{ inputs.default_branch }}
           HELD_LABEL: ${{ inputs.held_label }}
           MERGE_METHOD: ${{ inputs.merge_method }}
+          PIN_ONLY_CHECK: ${{ inputs.pin_only_check }}
+          PIN_ONLY_AUTHOR: ${{ inputs.pin_only_author }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GUARDS: ${{ steps.guards.outputs.script }}
           GH_RETRY: ${{ steps.guards.outputs.retry }}
@@ -2358,7 +2392,14 @@ jobs:
             labels=$(jq -r '[.labels[].name] | join(",")' <<<"$view")
 
             echo ",$labels," | grep -qF ",${AGENT_LABEL}," || { echo "#$pr: no '$AGENT_LABEL' label."; unmark "$pr"; return 0; }
-            echo ",$labels," | grep -q ",hold," && { echo "#$pr: carries hold."; unmark "$pr"; return 0; }
+            # The merge gate's one exemption from `hold`, so the sweep merges what the gate said it would.
+            # Assigned before the test: a failed read inside `[ "$(…)" = … ]` is not caught by `set -e`.
+            if echo ",$labels," | grep -q ",hold,"; then
+              pin_only=no
+              [ -z "$PIN_ONLY_CHECK" ] || pin_only=$("$GUARDS" pin-only "$pr" "$head" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR")
+              [ "$pin_only" = "yes" ] || { echo "#$pr: carries hold."; unmark "$pr"; return 0; }
+              echo "#$pr: carries hold, but $PIN_ONLY_CHECK passed on this head and a bot applied the label."
+            fi
             [ "$(jq -r .baseRefName <<<"$view")" = "$DEFAULT_BRANCH" ] \
               || { echo "#$pr: no longer targets $DEFAULT_BRANCH."; unmark "$pr"; return 0; }
 

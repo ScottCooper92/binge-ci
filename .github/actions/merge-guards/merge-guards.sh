@@ -22,6 +22,11 @@
 #   merge-guards.sh buildable <regex>
 #       Reads paths on stdin and prints those the regex does not match: the ones CI would build,
 #       given the regex form of the caller's paths-ignore. Nothing printed means none.
+#   merge-guards.sh pin-only <pr> <head_sha> <check_name> <author>
+#       Prints `yes` only when all three hold, else `no`: the PR's author is the bot <author>; a check run
+#       <check_name> on <head_sha> concluded `success` and was posted by the github-actions app; and, if the
+#       `hold` label is on, the latest event that applied it came from a bot, never a person. It is what lets a
+#       pin-only pull request past `hold` (see the binge-ci-pin-only workflow). A person's `hold` always wins.
 #   merge-guards.sh merge <pr> <merge_method> <head_sha>
 #       Merges with the PR's title and body as the commit message, only if the head is still
 #       <head_sha>. gh's own output and exit status pass through.
@@ -166,6 +171,29 @@ buildable() {
   jq -R -r --arg re "$1" 'select(length > 0) | select(test($re) | not)'
 }
 
+# The exemption from `hold` for a pull request that changes nothing but binge-ci pins. Each condition closes a way to
+# fake it. A pull request can edit the workflow that posts the check, so the check alone proves nothing: the author
+# has to be the bot that opens pin PRs, which a person's PR cannot claim. And `hold` is the maintainers' escape hatch,
+# so it is lifted only when a bot put it there, read from the latest `labeled` event. Anything unreadable is `no`,
+# and a failed read exits non-zero so a caller under `set -e` fails closed.
+pin_only() {
+  local pr=$1 sha=$2 check=$3 author=$4 login ok labeled held
+  login=$(gh api "repos/${GH_REPO}/pulls/${pr}" --jq '.user.login + "|" + .user.type')
+  [ "$login" = "${author}|Bot" ] || { echo no; return 0; }
+  # The check run is read with the workflow's own token when the caller passes it (ACTIONS_TOKEN): the reviewer app's
+  # grant does not include Checks, and without it a private repository answers 403 and the exemption never applies.
+  ok=$(GH_TOKEN="${ACTIONS_TOKEN:-${GH_TOKEN:-}}" gh api --method GET "repos/${GH_REPO}/commits/${sha}/check-runs" -f check_name="$check" -f per_page=100 \
+    | jq --arg sha "$sha" '[.check_runs[] | select(.head_sha == $sha and .conclusion == "success" and .app.slug == "github-actions")] | length')
+  [ "${ok:-0}" != "0" ] || { echo no; return 0; }
+  held=$(gh api "repos/${GH_REPO}/issues/${pr}" --jq '[.labels[].name] | index("hold") != null')
+  if [ "$held" = true ]; then
+    labeled=$(gh api "repos/${GH_REPO}/issues/${pr}/events?per_page=100" --paginate \
+      --jq '.[] | select(.event == "labeled" and .label.name == "hold") | (.actor.type // "unknown")' | tail -n 1)
+    [ "$labeled" = "Bot" ] || { echo no; return 0; }
+  fi
+  echo yes
+}
+
 merge() {
   local pr=$1 merge_method=$2 head=$3 view message=()
   method "$merge_method"
@@ -191,6 +219,7 @@ case "$cmd" in
   feedback) [ "$#" -eq 2 ] || { echo "usage: $0 feedback <pr> <since>" >&2; exit 2; }; feedback "$@" ;;
   files) [ "$#" -eq 1 ] || { echo "usage: $0 files <pr>" >&2; exit 2; }; files "$@" ;;
   buildable) [ "$#" -eq 1 ] || { echo "usage: $0 buildable <regex>" >&2; exit 2; }; buildable "$@" ;;
+  pin-only) [ "$#" -eq 4 ] || { echo "usage: $0 pin-only <pr> <head_sha> <check_name> <author>" >&2; exit 2; }; pin_only "$@" ;;
   merge) [ "$#" -eq 3 ] || { echo "usage: $0 merge <pr> <merge_method> <head_sha>" >&2; exit 2; }; merge "$@" ;;
-  *) echo "usage: $0 {method|governed|feedback|files|buildable|merge} ..." >&2; exit 2 ;;
+  *) echo "usage: $0 {method|governed|feedback|files|buildable|pin-only|merge} ..." >&2; exit 2 ;;
 esac
