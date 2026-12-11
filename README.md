@@ -1038,9 +1038,11 @@ Anything it cannot read counts as no. A self-hosted Renovate that opens PRs as a
 
 ### A Renovate preset for the shared libraries
 
-`renovate/shared-libraries.json` groups the libraries the Android apps share: DataStore, OkHttp, kotlinx.serialization and
-Robolectric, each in its own group, so an app receives one pull request per library and the apps can move to one version
-together. It matches the Gradle manager's catalog entries by `group:artifact`. A consumer opts in:
+`renovate/shared-libraries.json` groups the libraries the Android apps share: DataStore, OkHttp, kotlinx.serialization,
+Robolectric, and the Android Gradle plugin with Kotlin, each in its own group, so an app receives one pull request per
+library and the apps can move to one version together. The last group is there for `gradle-plugins/gradle/libs.versions.toml`,
+whose `agp` and `kotlin` must agree with the apps' own: the apps move them in one change, and the catalog here follows
+by hand in the next release. Nothing checks that it did. It matches the Gradle manager's catalog entries by `group:artifact`. A consumer opts in:
 
 ```json
 { "extends": ["github>ScottCooper92/binge-ci//renovate/binge-ci-pins", "github>ScottCooper92/binge-ci//renovate/shared-libraries"] }

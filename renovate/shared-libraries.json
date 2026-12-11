@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Groups the libraries the Android apps share, one pull request per library, so each app proposes its move of that library in a single change and the apps can be moved to one version together. It sets no schedule, label, automerge or version limit: the consumer's own settings decide those.",
+  "description": "Groups the libraries the Android apps share, one pull request per library (the Android Gradle plugin and Kotlin share one), so each app proposes its move of that library in a single change and the apps can be moved to one version together. It sets no schedule, label, automerge or version limit: the consumer's own settings decide those.",
   "packageRules": [
     {
       "description": "DataStore: its artifacts share one version, and the apps should too.",
@@ -22,6 +22,13 @@
       "matchPackageNames": ["org.jetbrains.kotlinx:kotlinx-serialization-*"],
       "groupName": "kotlinx.serialization",
       "groupSlug": "kotlinx-serialization"
+    },
+    {
+      "description": "The Android Gradle plugin and Kotlin, together. binge-ci's gradle-plugins/gradle/libs.versions.toml must agree with the apps' own `agp` and `kotlin`, and it is moved by hand: with one pull request per app for both, an app's move is a single change to carry over when that catalog follows in the next release.",
+      "matchManagers": ["gradle"],
+      "matchPackageNames": ["com.android.tools.build:gradle", "com.android.application:*", "com.android.library:*", "org.jetbrains.kotlin:*", "org.jetbrains.kotlin.*"],
+      "groupName": "Android Gradle plugin and Kotlin",
+      "groupSlug": "agp-kotlin"
     },
     {
       "description": "Robolectric and its android-all jars. A bump moves the jar names a consumer passes to robolectric-cache.",

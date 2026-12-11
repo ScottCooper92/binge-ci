@@ -83,29 +83,33 @@ import json, re, sys
 p = json.load(open(sys.argv[1]))
 assert set(p) == {"$schema", "description", "packageRules"}, sorted(p)
 rules = p["packageRules"]
-want = {"DataStore", "OkHttp", "kotlinx.serialization", "Robolectric"}
+want = {"DataStore", "OkHttp", "kotlinx.serialization", "Android Gradle plugin and Kotlin", "Robolectric"}
 assert {r["groupName"] for r in rules} == want and len(rules) == len(want), [r["groupName"] for r in rules]
 assert len({r["groupSlug"] for r in rules}) == len(rules), "two groups share a slug"
 allowed = {"description", "matchManagers", "matchPackageNames", "groupName", "groupSlug"}
 for r in rules:
     assert set(r) <= allowed, sorted(set(r) - allowed)
-    assert r["matchManagers"] == ["gradle"] and len(r["matchPackageNames"]) == 1
+    assert r["matchManagers"] == ["gradle"] and len(r["matchPackageNames"]) >= 1
 
 def glob(g):
     return re.compile("^" + ".*".join(re.escape(x) for x in g.split("*")) + "$")
 def group_of(dep):
-    hits = [r["groupName"] for r in rules if glob(r["matchPackageNames"][0]).match(dep)]
+    hits = [r["groupName"] for r in rules if any(glob(g).match(dep) for g in r["matchPackageNames"])]
     assert len(hits) <= 1, (dep, hits)
     return hits[0] if hits else None
 for dep, group in (("androidx.datastore:datastore-preferences", "DataStore"), ("androidx.datastore:datastore", "DataStore"),
                    ("com.squareup.okhttp3:okhttp", "OkHttp"), ("com.squareup.okhttp3:logging-interceptor", "OkHttp"),
                    ("org.jetbrains.kotlinx:kotlinx-serialization-json", "kotlinx.serialization"),
+                   ("com.android.tools.build:gradle", "Android Gradle plugin and Kotlin"),
+                   ("com.android.application:com.android.application.gradle.plugin", "Android Gradle plugin and Kotlin"),
+                   ("org.jetbrains.kotlin:kotlin-gradle-plugin", "Android Gradle plugin and Kotlin"),
+                   ("org.jetbrains.kotlin.android:org.jetbrains.kotlin.android.gradle.plugin", "Android Gradle plugin and Kotlin"),
                    ("org.robolectric:robolectric", "Robolectric"), ("org.robolectric:android-all-instrumented", "Robolectric"),
                    ("org.jetbrains.kotlinx:kotlinx-coroutines-core", None), ("androidx.datastore2:x", None),
                    ("com.squareup.okio:okio", None), ("org.robolectricx:robolectric", None)):
     assert group_of(dep) == group, (dep, group_of(dep), group)
 PY
-then ok "the shared-libraries preset only groups four library families, one pull request each, and sets nothing a consumer owns"; else fail "the shared-libraries preset's rules are wrong"; fi
+then ok "the shared-libraries preset only groups five library families, one pull request each, and sets nothing a consumer owns"; else fail "the shared-libraries preset's rules are wrong"; fi
 
 # A consumer's own settings meet the preset, and two of them silently undo it: `enabledManagers` replaces the preset's
 # value, so `git-submodules` has to be in it, and a later rule for the github-actions manager also matches the binge-ci
