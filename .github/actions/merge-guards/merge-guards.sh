@@ -180,7 +180,9 @@ pin_only() {
   local pr=$1 sha=$2 check=$3 author=$4 login ok labeled held
   login=$(gh api "repos/${GH_REPO}/pulls/${pr}" --jq '.user.login + "|" + .user.type')
   [ "$login" = "${author}|Bot" ] || { echo no; return 0; }
-  ok=$(gh api --method GET "repos/${GH_REPO}/commits/${sha}/check-runs" -f check_name="$check" -f per_page=100 \
+  # The check run is read with the workflow's own token when the caller passes it (ACTIONS_TOKEN): the reviewer app's
+  # grant does not include Checks, and without it a private repository answers 403 and the exemption never applies.
+  ok=$(GH_TOKEN="${ACTIONS_TOKEN:-${GH_TOKEN:-}}" gh api --method GET "repos/${GH_REPO}/commits/${sha}/check-runs" -f check_name="$check" -f per_page=100 \
     | jq --arg sha "$sha" '[.check_runs[] | select(.head_sha == $sha and .conclusion == "success" and .app.slug == "github-actions")] | length')
   [ "${ok:-0}" != "0" ] || { echo no; return 0; }
   held=$(gh api "repos/${GH_REPO}/issues/${pr}" --jq '[.labels[].name] | index("hold") != null')

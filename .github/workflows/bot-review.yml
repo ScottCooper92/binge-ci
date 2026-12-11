@@ -269,6 +269,10 @@ on:
           concluded `success` on the head being merged and was posted by the github-actions app; and the `hold` label was
           applied by a bot. A person's `hold` always wins. Empty (the default) leaves `hold` absolute. Needs `auto_merge`;
           every other guard still applies.
+
+          The reviewer app's installation needs **Workflows: read and write** to merge a pin PR, which edits files under
+          `.github/workflows/`; GitHub refuses an App's merge of a workflow change without it. Without it the merge step
+          fails on every pin PR. The check run is read with the workflow's own token, which needs `checks: read`.
         type: string
         default: ''
       pin_only_author:
@@ -1941,12 +1945,14 @@ jobs:
           if echo ",$labels," | grep -q ",hold,"; then
             # The one exemption: a pull request that changes nothing but binge-ci pins, vouched for by the pin-only
             # check, whose `hold` a bot applied. merge-guards.sh pin-only holds the three conditions. Unset by default.
-            if [ -n "$PIN_ONLY_CHECK" ] \
-               && [ "$("$GUARDS" pin-only "$PR" "$REVIEWED_SHA" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR")" = "yes" ]; then
+            # Assigned before the test: a failed read inside `[ "$(...)" = ... ]` is not caught by `set -e`.
+            pin_only=no
+            [ -z "$PIN_ONLY_CHECK" ] || pin_only=$("$GUARDS" pin-only "$PR" "$REVIEWED_SHA" "$PIN_ONLY_CHECK" "$PIN_ONLY_AUTHOR")
+            if [ "$pin_only" = "yes" ]; then
               echo "The hold label is set, but $PIN_ONLY_CHECK passed on this head and a bot applied the label - merging."
             else
               if [ -n "$PIN_ONLY_CHECK" ]; then
-                hold "the \`hold\` label is set. The $PIN_ONLY_CHECK exemption was checked and does not apply: the check is missing or not green on this head, the PR is not the pin bot's, or a person applied \`hold\`."
+                hold "the \`hold\` label is set. The $PIN_ONLY_CHECK exemption was checked and does not apply: the check is missing or not green on this head, the PR is not the pin bot's, a person applied \`hold\`, or a read failed."
               else
                 hold "the \`hold\` label is set."
               fi

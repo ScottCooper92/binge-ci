@@ -63,6 +63,7 @@ checks() { # head conclusion app
   printf '{"check_runs":[{"head_sha":"%s","conclusion":"%s","app":{"slug":"%s"}}]}' "$1" "$2" "$3" > "$stub/checks.json"
 }
 export FIX_CHECKS="$stub/checks.json" FIX_EVENTS="$stub/events.json" FIX_LABELS="$stub/labels.json" FIX_PR="$stub/pr.json"
+export FIX_TOKEN_SEEN="$stub/token-seen"
 # The stub applies --jq itself, as the real gh does, so the guard's filters run against the fixtures.
 cat > "$stub/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -70,7 +71,7 @@ jq_filter=""
 args=("$@")
 for i in "${!args[@]}"; do [ "${args[$i]}" = "--jq" ] && jq_filter="${args[$((i + 1))]}"; done
 case "$*" in
-  *"/check-runs"*) src=$FIX_CHECKS ;;
+  *"/check-runs"*) echo "${GH_TOKEN:-}" > "$FIX_TOKEN_SEEN"; src=$FIX_CHECKS ;;
   *"/issues/7/events"*) src=$FIX_EVENTS ;;
   *"/issues/7"*) [ -z "${FIX_FAIL_LABELS:-}" ] || { echo "HTTP 502" >&2; exit 1; }; src=$FIX_LABELS ;;
   *"/pulls/7"*) src=$FIX_PR ;;
@@ -111,6 +112,11 @@ echo '[{"event":"labeled","label":{"name":"agent"},"actor":{"type":"User"}},{"ev
 pin_case "a person labelled something else, a bot labelled hold" yes
 echo '[]' > "$stub/events.json"
 pin_case "hold with no event to say who applied it" no
+# The check run is read with the workflow's own token when ACTIONS_TOKEN is passed, not the reviewer app's.
+checks "$sha" success github-actions
+echo '{"labels":[{"name":"agent"}]}' > "$stub/labels.json"
+GH_TOKEN=app-token ACTIONS_TOKEN=workflow-token PATH="$stub:$PATH" bash "$guards" pin-only 7 "$sha" binge-ci-pin-only 'renovate[bot]' > /dev/null
+if [ "$(cat "$stub/token-seen")" = "workflow-token" ]; then echo "ok    pin-only: the check run is read with the workflow's token"; else echo "FAIL  pin-only: the check run was read with [$(cat "$stub/token-seen")]"; failures=1; fi
 # An unreadable answer is an error, not a yes. The label read is one of them: it must not skip the who-applied check.
 echo '[{"event":"labeled","label":{"name":"hold"},"actor":{"type":"User"}}]' > "$stub/events.json"
 checks "$sha" success github-actions
