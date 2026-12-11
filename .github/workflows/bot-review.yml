@@ -192,9 +192,13 @@ on:
       new_frame_paths:
         description: >
           Git pathspec globs, one per line, naming the reference frames: where a repository keeps the
-          PNGs its screenshot tests are compared against. Letters, digits and `. _ * / -` only.
+          PNGs its screenshot tests are compared against. Letters, digits and `. _ * / -` only. The default
+          covers the Compose screenshot plugin's `screenshotTest*` directories and AGP's screenshots test
+          suite's `screenshots*` ones.
         type: string
-        default: '**/screenshotTest*/reference/**/*.png'
+        default: |-
+          **/screenshotTest*/reference/**/*.png
+          **/screenshots*/reference/**/*.png
       gated_checks:
         description: >
           Human-readable list of what CI already enforces, so the review does not
