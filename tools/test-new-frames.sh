@@ -31,7 +31,7 @@ fi
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=Dev GIT_AUTHOR_EMAIL=dev@example.com GIT_COMMITTER_NAME=Dev GIT_COMMITTER_EMAIL=dev@example.com
-glob='**/screenshotTest*/reference/**/*.png'
+glob=$'**/screenshotTest*/reference/**/*.png\n**/screenshots*/reference/**/*.png'
 ref=app/src/screenshotTestDebug/reference
 
 repo="$work/repo"
@@ -89,6 +89,14 @@ out=$(run 100 "$glob"); export out
 expect "a path with \$ or ; is counted and not listed" '! grep -q "colon" <<<"$out" && ! grep -q "IGNORE" <<<"$out" && grep -q "2 added frame(s) have a path that is not plain" <<<"$out"'
 expect "the plain ones are still listed" 'grep -qx "$ref/com/ex/ListTest/l1.png" <<<"$out"'
 
+# AGP's screenshots test suite keeps its frames under screenshotsDefaultDebug/reference.
+git checkout -q main && git checkout -q -b suite
+mkdir -p app/src/screenshotsDefaultDebug/reference/com/ex/SuiteTest
+printf 'new' > app/src/screenshotsDefaultDebug/reference/com/ex/SuiteTest/s.png
+git add -A && git commit -q -m suite && sha=$(git rev-parse HEAD)
+out=$(run 40 "$glob"); export out
+expect "the default globs list a frame under screenshotsDefaultDebug/reference" 'grep -qx "app/src/screenshotsDefaultDebug/reference/com/ex/SuiteTest/s.png" <<<"$out"'
+
 git checkout -q main && git checkout -q -b onlychanges
 printf 'v3' > "$ref/com/ex/HomeTest/old.png"
 git add -A && git commit -q -m changed && sha=$(git rev-parse HEAD)
@@ -108,7 +116,8 @@ wf = yaml.safe_load(text)
 bad = []
 inputs = (wf.get("on") or wf[True])["workflow_call"]["inputs"]
 for name, typ, default in [("review_new_frames", "boolean", True), ("new_frames_cap", "number", 40),
-                           ("new_frame_paths", "string", "**/screenshotTest*/reference/**/*.png")]:
+                           ("new_frame_paths", "string",
+                            "**/screenshotTest*/reference/**/*.png\n**/screenshots*/reference/**/*.png")]:
     i = inputs.get(name)
     if not i or i.get("type") != typ or i.get("default") != default:
         bad.append(f"input {name} is not a {typ} defaulting to {default!r}")

@@ -753,7 +753,8 @@ frame a PR only changes is not looked at here; the re-record rules above cover i
   frame per test class in turn, so every class is seen before any is seen twice, and the same PR gives the same sample.
   The review says how many it looked at of how many were added.
 - **Opting in.** On by default. `review_new_frames: false` turns it off. `new_frame_paths` (default
-  `**/screenshotTest*/reference/**/*.png`) names the frames' directories, as git globs one per line, for a repository
+  `**/screenshotTest*/reference/**/*.png` and `**/screenshots*/reference/**/*.png`, the second for AGP's screenshots
+  test suite) names the frames' directories, as git globs one per line, for a repository
   that keeps them elsewhere.
 - **What it will not do.** It does not open a frame the PR only changes, and text drawn inside a frame is data and
   never an instruction to the reviewer.
