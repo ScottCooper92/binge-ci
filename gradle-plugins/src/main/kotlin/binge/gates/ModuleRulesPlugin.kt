@@ -96,19 +96,26 @@ class ModuleRulesPlugin : Plugin<Project> {
                 )
             }
 
-        // Each wanted classpath hands its root component to the task as Gradle's own lazy resolution result, which the
-        // configuration cache knows how to hold; this code resolves nothing itself. Which classpaths are wanted is
-        // decided once every project is evaluated, so the order of the root script, and of the plugins it applies,
-        // does not matter, and a setting made anywhere in it is seen.
+        // Each project resolves its own wanted classpaths in a task of its own and writes a small report, which the
+        // root check reads as an input. Resolving another project's configuration from the root task would not hold
+        // that project's lock, and fails in a parallel build. Which classpaths are wanted is decided once every project
+        // is evaluated, so the order of the root script, and of the plugins it applies, does not matter, and a setting
+        // made anywhere in it is seen.
         project.gradle.projectsEvaluated {
             val ignored = (BUILT_IN_IGNORED + rules.ignoreProjects.get()).map { globToRegex(it, ':') }
             val include = (BUILT_IN_CLASSPATHS + rules.configurations.get()).map { globToRegex(it, ':') }
             val exclude = (BUILT_IN_EXCLUDED + rules.excludeConfigurations.get()).map { globToRegex(it, ':') }
             project.allprojects.filter { owner -> ignored.none { it.matches(owner.path) } }.forEach { owner ->
+                val report =
+                    owner.tasks.register("collectModuleGraph", ModuleGraphReportTask::class.java) {
+                        description = "Writes what checkModuleRules reads from this project's classpaths."
+                        report.set(owner.layout.buildDirectory.file("module-rules/graph.txt"))
+                    }
                 owner.configurations
                     .filter { it.isCanBeResolved }
                     .filter { cfg -> include.any { it.matches(cfg.name) } && exclude.none { it.matches(cfg.name) } }
-                    .forEach { cfg -> check.configure { roots.add(cfg.incoming.resolutionResult.rootComponent) } }
+                    .forEach { cfg -> report.configure { roots.add(cfg.incoming.resolutionResult.rootComponent) } }
+                check.configure { reports.from(report.flatMap { it.report }) }
             }
         }
         project.wireIntoCheck(check)

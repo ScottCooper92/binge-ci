@@ -324,6 +324,9 @@ moduleRules {
   wildcard, so adding to one cannot bring the test classpaths back or put the root project in a kind. They are read
   once every project is evaluated, so they can be set anywhere in the root script. A classpath that does not resolve
   fails the check, since a partial view is how a ban is missed.
+  Each project resolves its own classpaths in a `collectModuleGraph` task and writes a small report under its
+  `build/module-rules/`, which `checkModuleRules` reads, so the check is safe with `org.gradle.parallel=true` and the
+  configuration cache.
 - **Fails closed.** A project in no kind fails (`requireEveryProject`, on by default; `ignoreProjects` adds projects to
   skip, and the root `:` is always skipped), and so does a project in two kinds, a path pattern that matches no project, and a
   `mayDependOn` that names no kind.
