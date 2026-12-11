@@ -107,6 +107,23 @@ for dep, group in (("androidx.datastore:datastore-preferences", "DataStore"), ("
 PY
 then ok "the shared-libraries preset only groups four library families, one pull request each, and sets nothing a consumer owns"; else fail "the shared-libraries preset's rules are wrong"; fi
 
+# A consumer's own settings meet the preset, and two of them silently undo it: `enabledManagers` replaces the preset's
+# value, so `git-submodules` has to be in it, and a later rule for the github-actions manager also matches the binge-ci
+# pins unless it leaves them out. The worked consumer config must do both, so what it shows is what a consumer copies.
+example="$root/callers/example/renovate-consumer.json"
+if python3 -I - "$example" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["extends"] == ["github>ScottCooper92/binge-ci//renovate/binge-ci-pins"], c["extends"]
+assert "git-submodules" in c["enabledManagers"] and "github-actions" in c["enabledManagers"], c["enabledManagers"]
+for r in c["packageRules"]:
+    if "github-actions" in r.get("matchManagers", []):
+        # Either it names binge-ci out, or it sets nothing that would reach the pins.
+        assert "!ScottCooper92/binge-ci" in r.get("matchPackageNames", []) or not ({"groupName", "groupSlug", "addLabels", "labels", "schedule", "automerge", "enabled"} & set(r)), r
+assert "hold" not in json.dumps(c)
+PY
+then ok "the worked consumer config enables git-submodules and keeps its github-actions rule off the binge-ci pins"; else fail "the worked consumer config would undo the preset"; fi
+
 if command -v renovate-config-validator > /dev/null; then
   for f in "$preset" "$shared"; do
     if renovate-config-validator --strict "$f" > /dev/null 2>&1; then ok "Renovate's own validator accepts ${f##*/}"; else fail "Renovate's validator rejects ${f##*/}"; fi
