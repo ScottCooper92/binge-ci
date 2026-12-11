@@ -50,6 +50,13 @@
 #   in a consuming repository has a pin move in a commit of its own, by a person or the submodule-bump
 #   action: never one riding along in a bot's fix. A submodule added or removed is not touched here.
 #
+# Usage: restore-agent-governed-paths.sh --keep-pins-committed <ref>
+#   Run before the porcelain is read, with the committer identity set. The same rule for a commit the
+#   agent made itself: `git commit -am` records a moved gitlink, leaves the tree clean, and `--keep-pins`
+#   never runs. A submodule whose pin differs between <ref> and HEAD gets one more commit that puts it
+#   back to <ref>'s, and its path is printed on stdout. When that leaves HEAD's tree the same as <ref>'s,
+#   HEAD moves back to <ref>, so a run whose only change was a pin pushes nothing.
+#
 # Usage: restore-agent-governed-paths.sh --prompt-note
 #   Prints the paragraph an agent's prompt carries about the rewrite, or nothing when it changes
 #   nothing here. Run it BEFORE the rewrite: it names the governed paths whose working-tree copy
@@ -110,6 +117,27 @@ if [ "${1:-}" = "--keep-pins" ]; then
       printf '%s\n' "$path"
     fi
   done < <(git diff --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base")
+  exit 0
+fi
+
+if [ "${1:-}" = "--keep-pins-committed" ]; then
+  base=$(git rev-parse -q --verify "${2:?usage: --keep-pins-committed <ref>}^{commit}") \
+    || { echo "Cannot keep the pins: ${2} does not resolve." >&2; exit 1; }
+  [ "$(git rev-parse HEAD)" != "$base" ] || exit 0
+  moved=()
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    read -r old_mode new_mode _ _ status <<<"${meta#:}"
+    if [ "$old_mode" = 160000 ] && [ "$new_mode" = 160000 ] && [ "$status" = M ]; then
+      moved+=("$path")
+    fi
+  done < <(git diff --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base" HEAD)
+  [ ${#moved[@]} -gt 0 ] || exit 0
+  git reset -q "$base" -- "${moved[@]}"
+  git commit -q -m "fix: leave the submodule pin where the PR has it" >&2
+  if git diff --quiet --ignore-submodules=none "$base" HEAD; then
+    git reset -q --soft "$base"
+  fi
+  printf '%s\n' "${moved[@]}"
   exit 0
 fi
 

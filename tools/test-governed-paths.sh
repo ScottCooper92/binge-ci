@@ -185,4 +185,52 @@ if [ "$kept" != "lib" ]; then fail "the moved pin was not named: '$kept'"
 elif ! git diff --cached --quiet; then fail "something stayed staged: '$(git diff --cached --name-only)'"
 else ok; fi
 
+# The agent commits on its own (`git commit -am`): the pin move is in HEAD, the tree is clean, and --keep-pins has
+# nothing staged to put back. --keep-pins-committed puts it back in a commit of its own.
+case=keeps-pins-committed
+cd "$work/keeps-pins" && git reset -q --hard HEAD && git -C lib checkout -q "$first" && git add -A
+git commit -qm base2 --allow-empty && start=$(git rev-parse HEAD)
+echo fix > fixed2.txt
+git -C lib checkout -q "$second"
+git add -A && git commit -qm "agent commit"
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+pin=$(git ls-tree HEAD lib | awk '{print $3}')
+if [ "$kept" != "lib" ]; then fail "the committed pin move was not named: '$kept'"
+elif [ "$pin" != "$first" ]; then fail "HEAD pins $pin, not the PR's $first"
+elif [ "$(git diff --name-only "$start" HEAD)" != "fixed2.txt" ]; then fail "the push carries: '$(git diff --name-only "$start" HEAD)'"
+elif [ "$(git rev-list --count "$start"..HEAD)" -ne 2 ]; then fail "expected the agent's commit and one more"
+else ok; fi
+
+case=keeps-pins-committed-pin-only-moves-head-back
+git reset -q --hard "$start" && git -C lib checkout -q "$second"
+git commit -qam "agent moves the pin"
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ "$kept" != "lib" ]; then fail "the committed pin move was not named: '$kept'"
+elif [ "$(git rev-parse HEAD)" != "$start" ]; then fail "HEAD is not back at the checkout"
+else ok; fi
+
+case=keeps-pins-committed-leaves-other-commits-alone
+git reset -q --hard "$start" && git -C lib checkout -q "$first"
+echo more > more.txt && git add -A && git commit -qm "agent commit, no pin"
+head_before=$(git rev-parse HEAD)
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ -n "$kept" ]; then fail "named a pin that did not move: '$kept'"
+elif [ "$(git rev-parse HEAD)" != "$head_before" ]; then fail "HEAD moved with no pin to keep"
+else ok; fi
+
+case=keeps-pins-committed-no-commit-is-a-no-op
+git reset -q --hard "$start"
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ -n "$kept" ] || [ "$(git rev-parse HEAD)" != "$start" ]; then fail "acted on an unchanged HEAD"; else ok; fi
+
+case=workflows-run-keep-pins-committed
+root=$(cd "$(dirname "$script")/../../.." && pwd)
+missing=""
+for wf in author-ci-fix author-comments; do
+  n=$(grep -c -- '--keep-pins-committed' "$root/.github/workflows/$wf.yml" || true)
+  want=1; [ "$wf" = author-ci-fix ] && want=2
+  [ "$n" -eq "$want" ] || missing+=" $wf($n/$want)"
+done
+if [ -n "$missing" ]; then fail "a push path does not keep the pins of the agent's own commit:$missing"; else ok; fi
+
 exit $failures

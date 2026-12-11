@@ -773,6 +773,11 @@ jobs:
             governed_caveat=$(bash "$GOVERNED_SCRIPT" --discarded-caveat)
           fi
 
+          git config user.name "$AUTHOR_BOT"
+          git config user.email "${AUTHOR_BOT_ID}+${AUTHOR_BOT}@users.noreply.github.com"
+          # The agent's own commit gets the same rule as the porcelain below: a pin it moved is put back
+          # in a commit of its own, before the commit count is read.
+          kept_pins=$(bash "$GOVERNED_SCRIPT" --keep-pins-committed "${checked_out:-HEAD}")
           dirty=$(git status --porcelain)
           # Agents commit anyway often enough that trusting the porcelain alone would strand the
           # work in the runner workspace and reply as though nothing had changed.
@@ -781,23 +786,21 @@ jobs:
             committed=true
           fi
 
-          git config user.name "$AUTHOR_BOT"
-          git config user.email "${AUTHOR_BOT_ID}+${AUTHOR_BOT}@users.noreply.github.com"
           if [ -n "$dirty" ]; then
             git add -A
             # A bot's fix never moves a pin: the workspace's submodule may sit at another commit than the PR's.
-            kept_pins=$(bash "$GOVERNED_SCRIPT" --keep-pins "${checked_out:-HEAD}")
-            if [ -n "$kept_pins" ]; then
-              echo "::notice::left the pin of $(tr '\n' ' ' <<<"$kept_pins")alone"
-              # The agent wrote its account before the pins were kept, so it can claim a pin move that was not pushed.
-              pin_caveat="_I left the pin of $(sed 's/.*/`&`/' <<<"$kept_pins" | paste -sd, - | sed 's/,/, /g') where it was: a bot's commit never moves a submodule pin. Anything said above about moving it does not hold._"
-              governed_caveat="${governed_caveat:+$governed_caveat$'\n\n'}$pin_caveat"
-            fi
+            kept_pins=$(printf '%s\n%s\n' "$kept_pins" "$(bash "$GOVERNED_SCRIPT" --keep-pins "${checked_out:-HEAD}")" | sed '/^$/d' | LC_ALL=C sort -u)
             # Decided after the pins are kept: a tree dirty only in a submodule has nothing to push.
             if ! git diff --cached --quiet; then
               git commit -m "chore: address review feedback"
               committed=true
             fi
+          fi
+          if [ -n "$kept_pins" ]; then
+            echo "::notice::left the pin of $(tr '\n' ' ' <<<"$kept_pins")alone"
+            # The agent wrote its account before the pins were kept, so it can claim a pin move that was not pushed.
+            pin_caveat="_I left the pin of $(sed 's/.*/`&`/' <<<"$kept_pins" | paste -sd, - | sed 's/,/, /g') where it was: a bot's commit never moves a submodule pin. Anything said above about moving it does not hold._"
+            governed_caveat="${governed_caveat:+$governed_caveat$'\n\n'}$pin_caveat"
           fi
           if [ "$committed" = "true" ]; then
             # Read before the push, so a rebase onto a moved branch cannot fold someone else's
