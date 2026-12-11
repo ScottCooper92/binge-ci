@@ -1,0 +1,15 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "What a consumer's own Renovate config needs beside the binge-ci preset. Plain JSON here so a test can read it; a .json5 config takes the same keys.",
+  "extends": ["github>ScottCooper92/binge-ci//renovate/binge-ci-pins"],
+  "enabledManagers": ["gradle", "github-actions", "git-submodules"],
+  "packageRules": [
+    {
+      "description": "The consumer's own rule for every other action. It comes after the preset's rules, and the later matching rule wins, so it has to leave the binge-ci pins out or it renames their group and can override their settings.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["!ScottCooper92/binge-ci"],
+      "groupName": "github actions",
+      "automerge": false
+    }
+  ]
+}

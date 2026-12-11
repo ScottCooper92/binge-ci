@@ -946,6 +946,26 @@ only automates the update.
   `enabledManagers` replaces the preset's value and must include `git-submodules` in it, or the pin PR moves
   the `uses:` pins without the submodule.
 
+**What each consumer changes (#393).** A preset cannot override the consumer's own config: the consumer's value for a
+setting replaces the preset's, and its rules come after the preset's, so the later matching rule wins. Each consumer
+that already has a Renovate config makes these edits in the same PR that adds the `extends` line (the worked file is
+`callers/example/renovate-consumer.json`):
+
+1. **`enabledManagers`** must include `git-submodules` beside `github-actions`. Without it the submodule is never
+   updated and the pin PR moves the `uses:` pins alone.
+2. **A package rule for the `github-actions` manager** that sets `groupName`, `automerge`, labels or a schedule also
+   matches the binge-ci pins and renames their group. Add `"matchPackageNames": ["!ScottCooper92/binge-ci"]` to it,
+   or move a rule for binge-ci after it.
+3. **`.gitmodules`**: set `branch = stable` for the `binge-ci` submodule, then `git submodule sync`. Only after the
+   first release made by `release-tag.yml` has created `stable`; until then Renovate cannot resolve the branch.
+   `.gitmodules` is a governed path, so a human merges that PR.
+4. A top-level `labels` (for example `dependencies`) stays on the pin PR beside `agent`; that is harmless. The pin-only
+   merge path reads the author and the check, never the label set. An `ignorePaths` entry for `binge-ci/**` covers
+   files inside the submodule, not `.gitmodules`, so it does not block the submodule update; confirm on the first PR.
+
+The first pin PR should show the `uses:` pins and the submodule together in one PR named `binge-ci`. If it shows the
+group named after the consumer's own rule, or no submodule change, one of 1 and 2 was missed.
+
 `tools/test-renovate-preset.sh` holds the version restriction (it accepts `v1.0.0` and `v1.0.51`, and refuses
 `v1`, `v1.1.0`, `v2.0.0` and prereleases), the group, the label and the absence of `hold`, and runs Renovate's
 own validator when it is installed (`npx --package renovate renovate-config-validator --strict
