@@ -100,29 +100,70 @@ jobs:
           unmerged_file=$(mktemp)
           rolled_back_file=$(mktemp)
           uncompared_file=$(mktemp)
-          export unmerged_file rolled_back_file uncompared_file
+          unfetched_file=$(mktemp)
+          retry=$(mktemp)
+          export unmerged_file rolled_back_file uncompared_file unfetched_file retry
+          # A runner's network drops now and then (`Could not resolve host`), and a failed fetch is not
+          # evidence about the pin. Every network call goes through this: it retries with backoff, and a
+          # call that never succeeds exits 1 with the last error on stderr so the caller can say so.
+          # FETCH_DELAYS is the seconds slept before each retry; only the tests override it.
+          cat > "$retry" <<'RETRY'
+          errf=$(mktemp)
+          for delay in ${FETCH_DELAYS:-5 15 30} ""; do
+            if "$@" 2>"$errf"; then exit 0; fi
+            [ -n "$delay" ] || break
+            echo "retrying in ${delay}s: $(tr '\n' ' ' < "$errf")" >&2
+            sleep "$delay"
+          done
+          cat "$errf" >&2
+          exit 1
+          RETRY
           # The checkout holds only the merge commit. The base's pins are read from the base commit
           # the merge was made against, which the payload names.
-          git fetch --quiet --no-tags --no-recurse-submodules --depth=1 origin "$BASE_SHA"
+          bash "$retry" git fetch --quiet --no-tags --no-recurse-submodules --depth=1 origin "$BASE_SHA"
           git submodule foreach --quiet '
             url=$(git config --get remote.origin.url)
-            default_branch=$(git ls-remote --symref "$url" HEAD | awk "NR==1{print \$2}" | sed "s#^refs/heads/##")
+            # An empty ref would turn every later check into a false "not merged", so a failure here
+            # records the submodule as unchecked and moves to the next one.
+            unfetched() {
+              echo "$name: could not fetch $name to check its pin: $(printf "%s" "$1" | tr "\n" " ")" >&2
+              echo "$name" >> "$unfetched_file"
+            }
+            errf=$(mktemp)
+            if ! head=$(bash "$retry" git ls-remote --symref "$url" HEAD 2>"$errf"); then
+              unfetched "$(cat "$errf")"
+              exit 0
+            fi
+            default_branch=$(printf "%s\n" "$head" | awk "NR==1{print \$2}" | sed "s#^refs/heads/##")
+            if [ -z "$default_branch" ]; then
+              unfetched "the remote names no default branch"
+              exit 0
+            fi
             # actions/checkout leaves each submodule shallow, and a plain fetch of the default
             # branch brings only its tip, not the history between it and $sha1. An ancestry check
             # against that truncated graph reports every pin "unmerged". The huge depth is the
             # standard "just unshallow" idiom.
-            git fetch --quiet --depth=2147483647 origin "$default_branch"
-            if git merge-base --is-ancestor "$sha1" "origin/$default_branch"; then
+            if ! err=$(bash "$retry" git fetch --quiet --depth=2147483647 origin "$default_branch" 2>&1); then
+              unfetched "$err"
+              exit 0
+            fi
+            # 1 is "not an ancestor". Anything else means the check could not be made, which is not
+            # the same as the pin being unmerged.
+            status=0
+            git merge-base --is-ancestor "$sha1" "origin/$default_branch" || status=$?
+            if [ "$status" -eq 0 ]; then
               echo "$name: $sha1 is merged into $default_branch"
-            else
+            elif [ "$status" -eq 1 ]; then
               echo "$name: $sha1 is NOT an ancestor of $default_branch" >&2
               echo "$name" >> "$unmerged_file"
+            else
+              unfetched "git merge-base exited $status"
             fi
             base_pin=$(git -C "$toplevel" ls-tree "$BASE_SHA" -- "$sm_path" | awk "\$2 == \"commit\" {print \$3}")
             if [ -n "$base_pin" ] && [ "$base_pin" != "$sha1" ]; then
               # Either pin can sit off the default branch (a held pin), so fetch both with their
               # history rather than trust what the default branch fetch brought.
-              git fetch --quiet --depth=2147483647 origin "$base_pin" "$sha1" || true
+              bash "$retry" git fetch --quiet --depth=2147483647 origin "$base_pin" "$sha1" || true
               # 1 is "not an ancestor", the rollback. Anything else (128, a missing object) means the
               # comparison could not be made, and calling that a rollback sends a maintainer looking
               # for one that is not there.
@@ -140,6 +181,13 @@ jobs:
             fi
           '
           failed=false
+          # Not gated on the hold label: hold excuses a pin that is known to be unmerged, and this
+          # one is not known. A re-run is the remedy.
+          if [ -s "$unfetched_file" ]; then
+            unfetched=$(paste -sd, "$unfetched_file")
+            echo "::error::Infrastructure failure, not an unmerged pin: could not fetch submodule(s) to check their pins: $unfetched. Re-run the job."
+            failed=true
+          fi
           if [ -s "$unmerged_file" ]; then
             unmerged=$(paste -sd, "$unmerged_file")
             echo "::warning::Submodule pin(s) not merged upstream: $unmerged"
