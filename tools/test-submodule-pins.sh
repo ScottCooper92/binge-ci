@@ -57,20 +57,36 @@ mkdir "$work/bin"
 printf '#!/bin/sh\necho "{\\"labels\\":[$LABELS]}"\n' > "$work/bin/gh"
 chmod +x "$work/bin/gh"
 
+# A remote that is unreachable, as when the runner's DNS drops: the submodule's URL names a path
+# that does not exist. A `sleep` stub stands in for the backoff, and on its first call creates the
+# path from a copy of the upstream, so a case can have the remote come back between tries. No network.
+cat > "$work/bin/sleep" <<SLEEP
+#!/bin/sh
+if [ -n "\${REMOTE_RETURNS:-}" ] && [ ! -e "$work/flaky" ]; then
+  cp -R "$work/sub" "$work/flaky"
+fi
+SLEEP
+chmod +x "$work/bin/sleep"
+export FETCH_DELAYS="1 1 1"
+
 # $1 the case, $2 the commit to check out as the PR, $3 its labels as JSON objects, $4 pass|fail,
-# $5 the base commit (default `base`), $6 text the output must contain (default none).
+# $5 the base commit (default `base`), $6 text the output must contain (default none),
+# $7 text it must not (default none).
 check() {
-  local case=$1 dir="$work/checkout-$1" out rc base=${5:-base} want=${6:-}
+  local case=$1 dir="$work/checkout-$1" out rc base=${5:-base} want=${6:-} nowant=${7:-}
+  rm -rf "$work/flaky"
   git clone -q "$work/super" "$dir"
   git -C "$dir" checkout -q "$2"
   git -C "$dir" submodule --quiet update --init
+  if [ -n "${UNREACHABLE:-}" ]; then git -C "$dir/sub" config remote.origin.url "$work/flaky"; fi
   set +e
   out=$(cd "$dir" && PATH="$work/bin:$PATH" LABELS=$3 PR_NUMBER=1 HOLD_LABEL=hold \
     BASE_SHA=$(git rev-parse "$base") bash "$work/step.sh" 2>&1)
   rc=$?
   set -e
   if { { [ "$4" = pass ] && [ "$rc" -eq 0 ]; } || { [ "$4" = fail ] && [ "$rc" -ne 0 ]; }; } &&
-    { [ -z "$want" ] || grep -qF -- "$want" <<<"$out"; }; then
+    { [ -z "$want" ] || grep -qF -- "$want" <<<"$out"; } &&
+    { [ -z "$nowant" ] || ! grep -qF -- "$nowant" <<<"$out"; }; then
     echo "ok    $case"
   else
     echo "FAIL  $case: expected $4${want:+ with \"$want\"}, exit $rc"
@@ -93,5 +109,16 @@ check rolled-back-says-so pin-A '' fail base "does NOT descend"
 check base-pin-missing pin-C '' fail base-missing "could not compare"
 check base-pin-missing-is-not-a-rollback pin-C '' fail base-missing "not known to be a rollback"
 check base-pin-missing-held pin-C "$held" pass base-missing
+
+# A failed fetch is not a verdict on the pin. The remote is down for the first try and back for the next.
+export UNREACHABLE=1
+REMOTE_RETURNS=1 check fetch-fails-then-succeeds pin-C '' pass base "is merged into" "could not fetch"
+REMOTE_RETURNS=1 check fetch-fails-then-succeeds-unmerged pin-D '' fail base "NOT an ancestor"
+# Every try fails: the infrastructure message, never "unmerged", and hold does not excuse it.
+check fetch-keeps-failing pin-B '' fail base "could not fetch sub to check its pin" "NOT an ancestor"
+check fetch-keeps-failing-says-infrastructure pin-B '' fail base "Infrastructure failure" "Unmerged submodule"
+check fetch-keeps-failing-held pin-B "$held" fail base "could not fetch sub to check its pin" "Unmerged submodule"
+check fetch-keeps-failing-unmerged-pin pin-D '' fail base "could not fetch sub to check its pin" "NOT an ancestor"
+unset UNREACHABLE
 
 exit "$failures"
