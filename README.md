@@ -178,7 +178,7 @@ opts *out*. A repo that forgets to configure something gets the safe behaviour.
 | `runner` | `["ubuntu-latest"]` | Ephemeral, so the `agent` label means code execution on a throwaway VM. Self-hosted needs `git`, `gh` and `jq` on PATH. |
 | `auto_merge` | `false` | Bot merging should be a decision a caller made, not one it inherited. |
 | `merge_unbuilt` | `false` | With `auto_merge` and `unbuilt_paths`, lets a clean review merge a PR CI never builds: one whose every changed path, both sides of a rename included, is in `unbuilt_paths`. Off, such a PR is reviewed and then waits for a human. The diff is checked again at merge time, a change under `.github/workflows/`, or to a path that governs the agents, is never merged: the governed list with `governed_extra_paths`, the review guide and its directory (`review_guide_path`), and the conventions file (`conventions_path`), and the push must be datable from the repository's activity log. A required status check that CI never reports still blocks the merge, so a caller whose branch protection requires its CI check has nothing to gain. |
-| `pin_only_check` | `` | The name of the check run `binge-ci-pin-only.yml` posts (`binge-ci-pin-only`). When set, a PR with `hold` still merges if its author is `pin_only_author` (default `renovate[bot]`), that check run is a `success` on the head being merged and came from the github-actions app, and a bot applied the label. A person's `hold` always wins; every other guard still applies. Empty leaves `hold` absolute. Needs `auto_merge`. |
+| `pin_only_check` | `` | The name of the check run `binge-ci-pin-only.yml` posts (`binge-ci-pin-only`). When set, a PR with `hold` still merges if its author is `pin_only_author` (default `renovate[bot]`), that check run is a `success` on the head being merged and came from the github-actions app, and a bot applied the label. A person's `hold` always wins; every other guard still applies. Empty leaves `hold` absolute. Needs `auto_merge`, and the reviewer app needs Workflows (read and write) and Checks (read): see [The pin-only check](#the-pin-only-check). |
 | `max_rebuttals` | `1` | How many times the author bot's reply to a `CHANGES_REQUESTED` verdict re-opens the review of an unchanged head. Past it the review stays shut, one comment says a human has to decide, and the verdict stands. `0` never reconsiders. A new push is a new head with a new count, and so is a dismissed review: it no longer pins the head, so running the review again reviews it afresh (a dismissal alone starts no run). Before this input a head was reviewed again on every reply. |
 | `review_stacked` | `false` | Whether a PR whose base is not `default_branch` (a stacked child) is reviewed. Off, it is skipped on every door and reviewed once its parent merges: author-retarget retargets it and catches it up with a push, CI runs again, and green reviews it. Saves reviewing a head that is about to change, and one whose merge the gate would hold anyway. |
 | `merge_method` | `squash` | What this workflow has always done, and it keeps a linear history. A caller landing **stacked** PRs passes `merge`: squash and rebase rewrite the parent's commits, so every child is left holding commits absent from the base and needs a hand-resolved merge. The repository must allow the method too. |
@@ -973,6 +973,12 @@ merges when its review is approved and CI is green, if all three hold, each read
   the bot's authorship;
 - the check run is a `success` on the exact head being merged, posted by the github-actions app;
 - if `hold` is on, the latest event that applied it came from a bot. A maintainer's `hold` is never lifted.
+
+The reviewer app's installation needs two permissions for this. A pin PR edits workflow files, and GitHub refuses a
+merge by an App token that changes one unless the App has **Workflows** (read and write). Without it the merge is
+refused and the review run fails on each pin PR; the release-held sweep fails the same way. The guard reads the check run
+with the same token, which needs **Checks** (read). Without it the read is refused, the guard answers no, and `hold`
+stays. Grant both before setting the input.
 
 Anything it cannot read counts as no. A self-hosted Renovate that opens PRs as a user is not a bot, so its PRs keep
 `hold`; set `pin_only_author` only to a bot login you trust.
