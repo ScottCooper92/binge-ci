@@ -172,6 +172,9 @@ jobs:
       # The conflict bot pushes a merge and starts a recording on its own, so what it takes and what it leaves is held here.
       - name: Test the conflict bot's screenshot path
         run: ./tools/test-conflict-png.sh
+      # A conflict in a generated file is merged without a toolchain and left to the CI-fix bot, so what it takes and what it leaves is held here.
+      - name: Test the conflict bot's generated-file path
+        run: ./tools/test-conflict-generated.sh
       # A fix attempt beside a recording would race it for the same branch, so the stand-down is held here.
       - name: Test the CI-fix stand-down for a recording
         run: ./tools/test-ci-fix-recording.sh
