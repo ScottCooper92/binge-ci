@@ -848,11 +848,12 @@ a job back, so `pick-runner.yml` can choose the host first. Set `own_hosts` and 
   and idle, and `host_slots` minus the summed weight of the busy runners that carry the host label, across
   `host_repos`, leaves room for the job's weight. The first free candidate wins. If none is free the router follows
   the same policy as when no own runner is idle: hosted while the month's minutes are under the line, otherwise
-  own runners, where the least loaded host wins (ties: the first). A host where the caller has no online runner is never
+  own runners, where the least loaded host wins (ties: the first). `pin_own: true` and an unset `included_minutes` only
+  rule hosted out: the host is still chosen, and with none free the least loaded one is. A host where the caller has no online runner is never
   chosen as least loaded; if no host has one, the first candidate is used.
 - **When it cannot read.** If a repository in `host_repos` cannot be listed, no host's load is known. The first
-  candidate with an idle runner wins and the job does not fail. Pinned jobs, a missing token, an unreadable runner list
-  and `included_minutes: 0` output the first candidate.
+  candidate with an idle runner wins and the job does not fail. A missing token and an unreadable runner list output the
+  first candidate.
 - **The token** (`router_token`) needs Administration: read on the caller **and on every repository in `host_repos`**.
 - Busy counts lag a moment behind a job starting, and two jobs choosing at once can pick the same host. The host's own
   slot limit is still the guard; this only makes a full host less likely.
