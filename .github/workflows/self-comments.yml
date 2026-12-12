@@ -32,7 +32,7 @@ jobs:
                 github.event.review.author_association || github.event.comment.author_association)) &&
       (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) &&
       (!github.event.workflow_run || github.event.workflow_run.head_repository.full_name == github.repository)
-    uses: ScottCooper92/binge-ci/.github/workflows/pick-runner.yml@v1.0.68
+    uses: ScottCooper92/binge-ci/.github/workflows/pick-runner.yml@v1.0.69
     with:
       own: ${{ vars.OWN_RUNNER || '["ubuntu-latest"]' }}
       pick_on: ${{ vars.LIGHT_RUNNER || '["ubuntu-latest"]' }}
@@ -77,7 +77,7 @@ jobs:
       group: author-comments-${{ github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: false
     needs: runner
-    uses: ScottCooper92/binge-ci/.github/workflows/author-comments.yml@v1.0.68
+    uses: ScottCooper92/binge-ci/.github/workflows/author-comments.yml@v1.0.69
     with:
       runner: ${{ needs.runner.outputs.runner }}
       author_bot_id: ${{ vars.AUTHOR_BOT_ID }}
