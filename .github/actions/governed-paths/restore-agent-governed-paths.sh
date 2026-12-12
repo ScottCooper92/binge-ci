@@ -57,6 +57,13 @@
 #   back to <ref>'s, and its path is printed on stdout. When that leaves HEAD's tree the same as <ref>'s,
 #   HEAD moves back to <ref>, so a run whose only change was a pin pushes nothing.
 #
+#   Both modes leave a pin alone when merging the base branch brought it in: its value is the one at a
+#   parent of a merge in <ref>..HEAD other than the first, or at MERGE_HEAD. An agent that merges the base branch picks up a pin move the PR did not make, and
+#   putting it back would fail the PR's pin check. For --keep-pins the pin to keep is then HEAD's (or the
+#   open merge's), so a merge whose submodule checkout was never updated does not have `git add -A` stage
+#   the old commit over it. Known limit: a pin the agent moves again after such a merge goes back to
+#   <ref>'s, not to the merge's.
+#
 # Usage: restore-agent-governed-paths.sh --prompt-note
 #   Prints the paragraph an agent's prompt carries about the rewrite, or nothing when it changes
 #   nothing here. Run it BEFORE the rewrite: it names the governed paths whose working-tree copy
@@ -105,18 +112,89 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
-if [ "${1:-}" = "--keep-pins" ]; then
-  base=$(git rev-parse -q --verify "${2:?usage: --keep-pins <ref>}^{commit}") \
-    || { echo "Cannot keep the pins: ${2} does not resolve." >&2; exit 1; }
-  # -z, and --ignore-submodules=none so a consumer's `ignore = all` cannot hide a gitlink. Fields:
-  # ":<old mode> <new mode> <old sha> <new sha> <status>", then the path, NUL-separated.
+# The pin of a submodule at <commit>, or nothing when <path> is not a gitlink there.
+gitlink_at() {
+  local mode _ sha
+  read -r mode _ sha _ < <(git ls-tree "$1" -- "$2" 2>/dev/null) || return 0
+  [ "${mode:-}" = 160000 ] && printf '%s\n' "$sha"
+  return 0
+}
+
+# Where merging the base branch can have brought a pin in, as "<commit> <merge base>" lines: every
+# parent of a merge in <ref>..HEAD but the first (the PR's own line) against its merge base with that
+# first parent, and the commit being merged while a merge is still open against its merge base with
+# HEAD. The base branch only moved a pin if the commit's differs from its merge base's: a merge of a
+# branch that never touched the submodule carries the value the PR bumped the pin FROM, and an agent
+# that reverts the PR's bump must not be able to read that as one the base brought in. Putting back a
+# pin the base did move makes the PR move it backwards, which submodule-pins.yml fails.
+base_sources() {
+  local -a line
+  local i mh
+  if mh=$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null); then
+    printf '%s %s\n' "$mh" "$(git merge-base HEAD "$mh" 2>/dev/null || true)"
+  fi
+  # Each line is the merge, then its parents; the first parent is the PR's own line.
+  while read -r -a line; do
+    for ((i = 2; i < ${#line[@]}; i++)); do
+      printf '%s %s\n' "${line[i]}" "$(git merge-base "${line[1]}" "${line[i]}" 2>/dev/null || true)"
+    done
+  done < <(git rev-list --merges --parents "$1"..HEAD 2>/dev/null)
+}
+
+# Whether <sha> is the pin of <path> on a source on stdin that moved it from its merge base.
+pin_from_base() {
+  local c mb
+  [ -n "$2" ] || return 1
+  while read -r c mb; do
+    [ -n "$c" ] && [ "$(gitlink_at "$c" "$1")" = "$2" ] || continue
+    [ -z "$mb" ] || [ "$(gitlink_at "$mb" "$1")" != "$2" ] && return 0
+  done
+  return 1
+}
+
+# Paths of submodules whose pin differs, read from the output of `git diff --raw -z`.
+moved_gitlinks() {
+  local meta path old_mode new_mode status
   while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
     read -r old_mode new_mode _ _ status <<<"${meta#:}"
     if [ "$old_mode" = 160000 ] && [ "$new_mode" = 160000 ] && [ "$status" = M ]; then
-      git reset -q "$base" -- "$path"
       printf '%s\n' "$path"
     fi
-  done < <(git diff --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base")
+  done
+}
+
+if [ "${1:-}" = "--keep-pins" ]; then
+  base=$(git rev-parse -q --verify "${2:?usage: --keep-pins <ref>}^{commit}") \
+    || { echo "Cannot keep the pins: ${2} does not resolve." >&2; exit 1; }
+  sources=$(base_sources "$base")
+  # -z, and --ignore-submodules=none so a consumer's `ignore = all` cannot hide a gitlink. A path is
+  # looked at when the index, HEAD or an open merge differs from <ref>: the second is how a merge of the base branch
+  # whose submodule checkout was left behind is found, since `git add -A` stages the stale checkout
+  # and the index then equals <ref> again.
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    want=$(gitlink_at "$base" "$path")
+    staged=$(git ls-files -s -- "$path" | awk '$1 == 160000 { print $2 }')
+    [ -n "$want" ] && [ -n "$staged" ] || continue
+    # A pin the base branch brought in is the PR's now. HEAD's first, then a merge still open.
+    for c in HEAD $(git rev-parse -q --verify MERGE_HEAD || true); do
+      have=$(gitlink_at "$c" "$path")
+      if [ -n "$have" ] && [ "$have" != "$want" ] && pin_from_base "$path" "$have" <<<"$sources"; then
+        want=$have
+        break
+      fi
+    done
+    if [ "$staged" != "$want" ]; then
+      git update-index --add --cacheinfo "160000,$want,$path"
+      printf '%s\n' "$path"
+    fi
+  done < <({
+    git diff --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base" | moved_gitlinks
+    git diff --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base" HEAD | moved_gitlinks
+    if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      git diff --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base" MERGE_HEAD | moved_gitlinks
+    fi
+  } | LC_ALL=C sort -u)
   exit 0
 fi
 
@@ -124,13 +202,12 @@ if [ "${1:-}" = "--keep-pins-committed" ]; then
   base=$(git rev-parse -q --verify "${2:?usage: --keep-pins-committed <ref>}^{commit}") \
     || { echo "Cannot keep the pins: ${2} does not resolve." >&2; exit 1; }
   [ "$(git rev-parse HEAD)" != "$base" ] || exit 0
+  sources=$(base_sources "$base")
   moved=()
-  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-    read -r old_mode new_mode _ _ status <<<"${meta#:}"
-    if [ "$old_mode" = 160000 ] && [ "$new_mode" = 160000 ] && [ "$status" = M ]; then
-      moved+=("$path")
-    fi
-  done < <(git diff --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base" HEAD)
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    pin_from_base "$path" "$(gitlink_at HEAD "$path")" <<<"$sources" || moved+=("$path")
+  done < <(git diff --raw -z --no-abbrev --no-renames --ignore-submodules=none "$base" HEAD | moved_gitlinks)
   [ ${#moved[@]} -gt 0 ] || exit 0
   git reset -q "$base" -- "${moved[@]}"
   git commit -q -m "fix: leave the submodule pin where the PR has it" >&2
