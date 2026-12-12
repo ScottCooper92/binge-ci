@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   sweep:
-    uses: ScottCooper92/binge-ci/.github/workflows/actions-storage-sweep.yml@v1.0.69
+    uses: ScottCooper92/binge-ci/.github/workflows/actions-storage-sweep.yml@v1.0.70
     with:
       # Builds nothing, so no router: the light runner, hosted until the variable is set.
       runner: ${{ vars.LIGHT_RUNNER || '["ubuntu-latest"]' }}
