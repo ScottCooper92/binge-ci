@@ -293,6 +293,22 @@ git -C lib checkout -q "$second" && git add -A
 kept=$(bash "$script" --keep-pins "$start" 2>/dev/null)
 if [ "$kept" != "lib" ] || [ "$(git ls-files -s lib | awk '{print $2}')" != "$first" ]; then fail "the agent's pin stayed: '$kept'"; else ok; fi
 
+# A PR that bumps a pin has the base's old value on origin/main. An agent that reverts the bump has not brought
+# in anything from the base branch, so the old value is put back to the PR's.
+case=keeps-pins-puts-back-a-revert-of-the-prs-own-bump
+repo 'git -c protocol.file.allow=always submodule add -q "$work/sub-src" lib && git -C lib checkout -q "$first" && git add lib' \
+  'git -C lib checkout -q "$second"'
+start=$(git rev-parse HEAD)
+git -C lib checkout -q "$first" && git add -A && git commit -qm "agent reverts the bump"
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ "$kept" != "lib" ]; then fail "the reverted bump was not named: '$kept'"
+elif [ "$(git rev-parse HEAD)" != "$start" ]; then fail "HEAD is not back at the PR's head"
+else
+  git -C lib checkout -q "$first" && git add -A
+  kept=$(bash "$script" --keep-pins "$start" 2>/dev/null)
+  if [ "$kept" != "lib" ] || [ "$(git ls-files -s lib | awk '{print $2}')" != "$second" ]; then fail "the staged revert stayed: '$kept'"; else ok; fi
+fi
+
 case=workflows-run-keep-pins-committed
 root=$(cd "$(dirname "$script")/../../.." && pwd)
 missing=""

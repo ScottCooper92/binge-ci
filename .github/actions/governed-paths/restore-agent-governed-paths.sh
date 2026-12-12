@@ -57,9 +57,8 @@
 #   back to <ref>'s, and its path is printed on stdout. When that leaves HEAD's tree the same as <ref>'s,
 #   HEAD moves back to <ref>, so a run whose only change was a pin pushes nothing.
 #
-#   Both modes leave a pin alone when the base branch put it there: its value is the one at
-#   $GOVERNED_BASE_REF (default origin/main), at a parent of a merge in <ref>..HEAD other than the first,
-#   or at MERGE_HEAD. An agent that merges the base branch picks up a pin move the PR did not make, and
+#   Both modes leave a pin alone when merging the base branch brought it in: its value is the one at a
+#   parent of a merge in <ref>..HEAD other than the first, or at MERGE_HEAD. An agent that merges the base branch picks up a pin move the PR did not make, and
 #   putting it back would fail the PR's pin check. For --keep-pins the pin to keep is then HEAD's (or the
 #   open merge's), so a merge whose submodule checkout was never updated does not have `git add -A` stage
 #   the old commit over it. Known limit: a pin the agent moves again after such a merge goes back to
@@ -121,14 +120,14 @@ gitlink_at() {
   return 0
 }
 
-# Commits whose pins the base branch put on this branch: the base branch itself, every parent of a
-# merge in <ref>..HEAD but the first (the PR's own line), and the commit being merged while a merge is
-# still open. A pin moved by merging the base branch is not the agent moving it, and putting it back
+# Commits whose pins the base branch put on this branch: every parent of a merge in <ref>..HEAD but
+# the first (the PR's own line), and the commit being merged while a merge is still open. Not the base
+# branch itself: a PR that bumps a pin has the base's old value there, and an agent that reverts the bump
+# would be reading it as one the base brought in. A pin moved by merging the base branch is not the agent moving it, and putting it back
 # makes the PR move the pin backwards, which submodule-pins.yml fails.
 base_sources() {
   local -a line
   local i
-  git rev-parse -q --verify "${GOVERNED_BASE_REF:-origin/main}^{commit}" 2>/dev/null || true
   git rev-parse -q --verify MERGE_HEAD 2>/dev/null || true
   # Each line is the merge, then its parents; the first parent is the PR's own line.
   while read -r -a line; do
