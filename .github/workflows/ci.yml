@@ -213,6 +213,10 @@ jobs:
       - name: Test the Gradle wrapper warm-up
         run: ./tools/test-gradle-warm.sh
 
+      # The author bots check out with a write token, so what drops it before the agent runs, and where, is held here.
+      - name: Test the checkout-credential drop
+        run: ./tools/test-drop-checkout-credential.sh
+
       # The re-record comment is built from the pushed commit, and the prompt and the review rules are held to the gate.
       - name: Test the screenshot re-record comment and its gate
         run: ./tools/test-rerecord-comment.sh
