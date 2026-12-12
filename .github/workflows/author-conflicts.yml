@@ -649,6 +649,16 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
 
+      # The checkout holds the author app's write token. claude-code-action later swaps in the agent's
+      # read-only one, but this does not depend on what a given version of it removes, and it holds
+      # whatever the toolchain is and whether the PR has a gradlew. Before anything runs the PR's code.
+      - name: Drop the checkout's credential
+        if: >
+          steps.branch.outputs.skip != 'true' &&
+          steps.merge.outputs.clean != 'true' && steps.merge.outputs.governed != 'true' &&
+          steps.png.outputs.taken != 'true'
+        uses: ScottCooper92/binge-ci/.github/actions/drop-checkout-credential@v1.0.70
+
       # For a self-hosted runner that sets BINGE_CI_CLAUDE_CODE_CACHE (see the README): Claude Code and
       # Bun are installed into that directory once per version and reused, instead of being downloaded by
       # every job. Unset, this does nothing and the action installs them as always. Before the step that
