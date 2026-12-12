@@ -17,6 +17,7 @@ name: Pick runner
 #       runs-on: ${{ fromJSON(needs.runner.outputs.runner) }}
 #
 # Policy, in order:
+#   0. With `own_hosts` set, the own runners are chosen by host first - see below. Unset, this step does nothing.
 #   1. `pin_own: true` (screenshot record/validate, emulator lanes, anything that needs a LAN service) -> own.
 #   2. No token, or `included_minutes: 0` -> own. The router never spends minutes it can't count.
 #   3. An own runner with all of `own`'s labels is online and idle -> own.
@@ -25,6 +26,17 @@ name: Pick runner
 #   5. None idle and the usage cannot be read: own, unless `trust_spending_limit: true`, which picks hosted and
 #      leaves the account's Actions spending limit to stop overspend.
 #   6. Otherwise -> own (the job queues for the next free own runner).
+# Choosing a host: `own_hosts` is a JSON array of label sets in preference order, one per host, and the LAST label of
+# each set is the host label. Runners on one host share `host_slots` job slots (default 2) across every repository
+# whose runners sit there, and each runner's weight is its `slot-N` label (no such label counts as 1). A job's weight is
+# `slot_weight`, or the `slot-N` of the idle runner it would run on. A candidate is free when an own runner carrying
+# every label of the set is online and idle in the caller's repository AND host_slots minus the summed weight of the
+# busy runners carrying the host label, across `host_repos`, leaves room for the job. The first free candidate wins and
+# its label set is the `runner` output. None free counts as "no idle own runner" in 3 to 6 above, and where that ends
+# on own runners, the least loaded host wins (ties: the first). `own` is then only a fallback and may stay unset.
+# A repository in `host_repos` whose runners cannot be listed makes every host's load unknown: the first candidate with
+# an idle runner wins, and the job never fails for it.
+#
 # Billing usage lags by a few hours, which is why the default line is 90%, not 100%. With a $0 spending
 # limit a hosted job past the quota fails to start; re-running it routes to own runners once usage shows.
 #
@@ -35,9 +47,37 @@ on:
   workflow_call:
     inputs:
       own:
-        description: runs-on for own runners, as a JSON array string, e.g. '["self-hosted","my-build"]'.
+        description: >
+          runs-on for own runners, as a JSON array string, e.g. '["self-hosted","my-build"]'. Required unless
+          `own_hosts` is set.
         type: string
-        required: true
+        default: '[]'
+      own_hosts:
+        description: >
+          Candidate hosts in preference order, as a JSON array of label sets, e.g.
+          '[["self-hosted","my-build","big"],["self-hosted","my-build","small"]]'. The last label of each set is
+          the host label shared by every runner on that host. Empty (the default) keeps `own` and the behaviour
+          without it. The `runner` output is then the chosen set, or the first candidate when the router cannot
+          choose (pinned, no token, unreadable).
+        type: string
+        default: ''
+      host_repos:
+        description: >
+          With `own_hosts`: the repositories (a JSON array of `owner/name`) whose runners share those hosts, whose
+          busy runners count against a host's slots. The calling repository is always included. The token needs
+          Administration read on each.
+        type: string
+        default: ''
+      slot_weight:
+        description: >
+          With `own_hosts`: how many slots the job takes. 0 takes it from the `slot-N` label of the idle runner it
+          would run on, and 1 where that has none.
+        type: number
+        default: 0
+      host_slots:
+        description: The slots on each host, with `own_hosts`.
+        type: number
+        default: 2
       hosted:
         description: runs-on for GitHub-hosted runners, as a JSON array string.
         type: string
@@ -91,6 +131,10 @@ jobs:
       - id: pick
         env:
           OWN: ${{ inputs.own }}
+          OWN_HOSTS: ${{ inputs.own_hosts }}
+          HOST_REPOS: ${{ inputs.host_repos }}
+          SLOT_WEIGHT: ${{ inputs.slot_weight }}
+          HOST_SLOTS: ${{ inputs.host_slots }}
           HOSTED: ${{ inputs.hosted }}
           PIN_OWN: ${{ inputs.pin_own }}
           INCLUDED: ${{ inputs.included_minutes }}
@@ -111,6 +155,14 @@ jobs:
           }
           jq -e 'type == "array"' <<<"$OWN" >/dev/null || { echo "::error::own is not a JSON array: $OWN"; exit 1; }
           jq -e 'type == "array"' <<<"$HOSTED" >/dev/null || { echo "::error::hosted is not a JSON array: $HOSTED"; exit 1; }
+          if [ -n "$OWN_HOSTS" ]; then
+            jq -e 'type == "array" and length > 0 and all(.[]; type == "array" and length > 0 and all(.[]; type == "string"))' <<<"$OWN_HOSTS" >/dev/null \
+              || { echo "::error::own_hosts is not a non-empty JSON array of non-empty label arrays: $OWN_HOSTS"; exit 1; }
+            # Until a host is chosen, the first candidate is the answer for every path that stays on own runners.
+            OWN=$(jq -c '.[0]' <<<"$OWN_HOSTS")
+          else
+            jq -e 'length > 0' <<<"$OWN" >/dev/null || { echo "::error::own is empty and own_hosts is not set"; exit 1; }
+          fi
           [ "$PIN_OWN" = true ] && choose own "pinned to own runners"
           [ -n "$GH_TOKEN" ] || choose own "no router token"
           [ "${INCLUDED%.*}" -gt 0 ] 2>/dev/null || choose own "included_minutes not set"
@@ -119,14 +171,58 @@ jobs:
           if ! runners=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate 2>/dev/null); then
             choose own "could not list runners (token lacks Administration read?)"
           fi
-          counts=$(jq -s --argjson want "$OWN" '
-            [.[].runners[]] as $all
-            | ($want | map(ascii_downcase)) as $w
-            | [$all[] | select(([.labels[].name | ascii_downcase]) as $l | all($w[]; . as $x | $l | index($x)))]
-            | {online: map(select(.status == "online")) | length,
-               idle: map(select(.status == "online" and (.busy | not))) | length}' <<<"$runners")
-          online=$(jq -r .online <<<"$counts"); idle=$(jq -r .idle <<<"$counts")
-          [ "$idle" -gt 0 ] && choose own "$idle of $online own runners idle"
+          if [ -z "$OWN_HOSTS" ]; then
+            counts=$(jq -s --argjson want "$OWN" '
+              [.[].runners[]] as $all
+              | ($want | map(ascii_downcase)) as $w
+              | [$all[] | select(([.labels[].name | ascii_downcase]) as $l | all($w[]; . as $x | $l | index($x)))]
+              | {online: map(select(.status == "online")) | length,
+                 idle: map(select(.status == "online" and (.busy | not))) | length}' <<<"$runners")
+            online=$(jq -r .online <<<"$counts"); idle=$(jq -r .idle <<<"$counts")
+            [ "$idle" -gt 0 ] && choose own "$idle of $online own runners idle"
+          else
+            # Every repository's runners that share the hosts. The caller's list is already in hand.
+            [ -n "$HOST_REPOS" ] || HOST_REPOS='[]'
+            jq -e 'type == "array" and all(.[]; type == "string")' <<<"$HOST_REPOS" >/dev/null \
+              || { echo "::error::host_repos is not a JSON array of repositories: $HOST_REPOS"; exit 1; }
+            all=$(jq -s '[.[].runners[]]' <<<"$runners"); known=true
+            for other in $(jq -r --arg me "$REPO" '[.[] | select(ascii_downcase != ($me | ascii_downcase))] | unique[]' <<<"$HOST_REPOS"); do
+              if more=$(gh api "repos/$other/actions/runners?per_page=100" --paginate 2>/dev/null); then
+                all=$(jq -s '.[0] + [.[1].runners[]]' <(printf '%s' "$all") <(printf '%s' "$more"))
+              else
+                known=false
+              fi
+            done
+            loads=$(jq -s -c --argjson cands "$OWN_HOSTS" --argjson all "$all" --argjson slots "${HOST_SLOTS%.*}" --argjson weight "${SLOT_WEIGHT%.*}" '
+              def wt: ([.labels[].name | ascii_downcase | select(test("^slot-[0-9]+$")) | ltrimstr("slot-") | tonumber] | .[0]) // 1;
+              def lab($h): ([.labels[].name | ascii_downcase] | index($h)) != null;
+              def carries($ls): ([.labels[].name | ascii_downcase]) as $l | all($ls[]; . as $x | $l | index($x) != null);
+              [.[].runners[]] as $mine
+              | [$cands[] | map(ascii_downcase) as $c | ($c | last) as $host
+                 | [$mine[] | select(.status == "online" and (.busy | not) and carries($c))] as $idle
+                 | ([$all[] | select(.status == "online" and .busy and lab($host)) | wt] | add // 0) as $used
+                 | (if $weight > 0 then $weight elif ($idle | length) > 0 then ($idle[0] | wt) else 1 end) as $w
+                 | {used: $used, online: ([$mine[] | select(.status == "online" and carries($c))] | length), idle: ($idle | length), weight: $w, free: (($idle | length) > 0 and ($slots - $used) >= $w)}]' <<<"$runners")
+            online=$(jq -r '[.[].online] | add' <<<"$loads")
+            if [ "$known" = true ]; then
+              pick=$(jq -r '[to_entries[] | select(.value.free)] | .[0].key // empty' <<<"$loads")
+              if [ -n "$pick" ]; then
+                OWN=$(jq -c --argjson i "$pick" '.[$i]' <<<"$OWN_HOSTS")
+                choose own "host $((pick + 1)) of $(jq length <<<"$OWN_HOSTS") has room: $(jq -c ".[$pick]" <<<"$loads")"
+              fi
+              least=$(jq -r 'to_entries | (map(.value.used) | min) as $m | map(select(.value.used == $m)) | .[0].key' <<<"$loads")
+            else
+              pick=$(jq -r '[to_entries[] | select(.value.idle > 0)] | .[0].key // empty' <<<"$loads")
+              if [ -n "$pick" ]; then
+                OWN=$(jq -c --argjson i "$pick" '.[$i]' <<<"$OWN_HOSTS")
+                choose own "a host's load is unknown (a repository's runners could not be listed); first host with an idle runner"
+              fi
+              least=0
+            fi
+            # No host has room: the same as no idle own runner below. Where that stays on own runners, queue on the least loaded.
+            OWN=$(jq -c --argjson i "$least" '.[$i]' <<<"$OWN_HOSTS")
+            idle=0
+          fi
 
           # 4. Own runners all busy or offline: hosted while under the usage line.
           year=$(date -u +%Y); month=$((10#$(date -u +%m)))

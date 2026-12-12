@@ -1,0 +1,33 @@
+name: Build
+
+# Chooses the build host before the job is assigned, so a job does not queue behind a full host while an identical
+# runner on another host is idle. Every runner on a host carries the host label (the LAST label of each set below)
+# and a `slot-1` or `slot-2` label for the slots its job takes; the hosts share their slots across the repositories
+# listed in `host_repos`. See README.md, "Choosing a host".
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# What the called workflow declares, which a caller has to hold - see README.md, "Writing a caller".
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    uses: ScottCooper92/binge-ci/.github/workflows/pick-runner.yml@v1
+    with:
+      own_hosts: '[["self-hosted","my-build","host-a"],["self-hosted","my-build","host-b"]]'
+      host_repos: '["my-org/this-repo","my-org/another-repo"]'
+      pick_on: '["self-hosted","my-light"]'
+      included_minutes: 3000
+    secrets:
+      # Administration: read on this repository and on every repository in host_repos.
+      router_token: ${{ secrets.RUNNER_ROUTER_TOKEN }}
+
+  build:
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.runner) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./gradlew build
