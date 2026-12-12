@@ -223,6 +223,76 @@ git reset -q --hard "$start"
 kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
 if [ -n "$kept" ] || [ "$(git rev-parse HEAD)" != "$start" ]; then fail "acted on an unchanged HEAD"; else ok; fi
 
+# The base branch moved a submodule pin after the PR was cut, and the agent merged it in. The merge commit
+# carries the base's pin, so that pin is not the agent's to put back: doing so makes the PR move it backwards.
+# $1 is what the agent does about the submodule checkout after the merge.
+merged_pin_repo() {
+  repo 'git -c protocol.file.allow=always submodule add -q "$work/sub-src" lib && git -C lib checkout -q "$first" && git add lib' \
+    'echo pr > pr.txt'
+  git checkout -q -b main-line HEAD~1
+  git -C lib checkout -q "$second" && echo main > main.txt && git add -A && git commit -qm "main moves the pin"
+  git update-ref refs/remotes/origin/main HEAD
+  git checkout -q pr && start=$(git rev-parse HEAD)
+  git merge -q --no-edit origin/main
+  eval "$1"
+}
+pin_at() { git ls-tree "$1" lib | awk '{print $3}'; }
+
+case=keeps-pins-committed-keeps-a-base-merge-pin
+merged_pin_repo 'git -C lib checkout -q "$second"'
+head_before=$(git rev-parse HEAD)
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ -n "$kept" ]; then fail "put back a pin the base branch moved: '$kept'"
+elif [ "$(git rev-parse HEAD)" != "$head_before" ]; then fail "added a commit over the merge"
+elif [ "$(pin_at HEAD)" != "$second" ]; then fail "HEAD pins $(pin_at HEAD), not the base's $second"
+else ok; fi
+
+# git merge leaves the submodule's working tree where it was, so `git add -A` stages the old commit.
+case=keeps-pins-base-merge-with-a-stale-checkout
+merged_pin_repo 'git -C lib checkout -q "$first"'
+echo fix > fixed.txt
+git add -A
+kept=$(bash "$script" --keep-pins "$start" 2>/dev/null)
+staged_pin=$(git ls-files -s lib | awk '{print $2}')
+if [ "$kept" != "lib" ]; then fail "the stale checkout was not named: '$kept'"
+elif [ "$staged_pin" != "$second" ]; then fail "the index pins $staged_pin, not the merged $second"
+elif [ "$(git diff --cached --name-only)" != "fixed.txt" ]; then fail "staged: '$(git diff --cached --name-only)'"
+else ok; fi
+
+case=keeps-pins-base-merge-with-the-checkout-updated
+merged_pin_repo 'git -C lib checkout -q "$second"'
+echo fix > fixed.txt
+git add -A
+kept=$(bash "$script" --keep-pins "$start" 2>/dev/null)
+if [ -n "$kept" ]; then fail "named a pin the base branch moved: '$kept'"
+elif [ "$(git ls-files -s lib | awk '{print $2}')" != "$second" ]; then fail "the merged pin did not stay"
+else ok; fi
+
+# A merge that has not been committed yet carries the pin in the index and in MERGE_HEAD only.
+case=keeps-pins-open-merge-with-a-stale-checkout
+merged_pin_repo 'git reset -q --hard "$start" && git merge -q --no-commit --no-ff origin/main && git -C lib checkout -q "$first"'
+git add -A
+kept=$(bash "$script" --keep-pins "$start" 2>/dev/null)
+if [ "$(git ls-files -s lib | awk '{print $2}')" != "$second" ]; then fail "the open merge's pin was reverted: '$kept'"; else ok; fi
+
+# The agent moves a pin of its own, to a commit no base branch has: put back, merge or no merge.
+case=keeps-pins-committed-still-puts-back-an-agent-pin-after-a-merge
+merged_pin_repo 'git -C lib checkout -q "$second"'
+git -C lib checkout -q --detach "$first" && echo extra > "lib-extra.txt"
+agent=$(git -C lib commit -q --allow-empty -m agent && git -C lib rev-parse HEAD)
+git add -A && git commit -qm "agent moves the pin"
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ "$kept" != "lib" ]; then fail "the agent's pin was not named: '$kept'"
+elif [ "$(pin_at HEAD)" = "$agent" ]; then fail "the agent's pin stayed"
+else ok; fi
+
+case=keeps-pins-still-puts-back-an-agent-pin-with-no-merge
+cd "$work/keeps-pins" && git reset -q --hard HEAD && git -C lib checkout -q "$first" && git add -A
+git commit -qm base3 --allow-empty && start=$(git rev-parse HEAD)
+git -C lib checkout -q "$second" && git add -A
+kept=$(bash "$script" --keep-pins "$start" 2>/dev/null)
+if [ "$kept" != "lib" ] || [ "$(git ls-files -s lib | awk '{print $2}')" != "$first" ]; then fail "the agent's pin stayed: '$kept'"; else ok; fi
+
 case=workflows-run-keep-pins-committed
 root=$(cd "$(dirname "$script")/../../.." && pwd)
 missing=""
