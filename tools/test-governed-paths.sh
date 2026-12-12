@@ -278,8 +278,8 @@ if [ "$(git ls-files -s lib | awk '{print $2}')" != "$second" ]; then fail "the 
 # The agent moves a pin of its own, to a commit no base branch has: put back, merge or no merge.
 case=keeps-pins-committed-still-puts-back-an-agent-pin-after-a-merge
 merged_pin_repo 'git -C lib checkout -q "$second"'
-git -C lib checkout -q --detach "$first" && echo extra > "lib-extra.txt"
-agent=$(git -C lib commit -q --allow-empty -m agent && git -C lib rev-parse HEAD)
+git -C lib checkout -q --detach "$first"
+agent=$(git -C lib -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m agent && git -C lib rev-parse HEAD)
 git add -A && git commit -qm "agent moves the pin"
 kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
 if [ "$kept" != "lib" ]; then fail "the agent's pin was not named: '$kept'"
