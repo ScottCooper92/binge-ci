@@ -130,6 +130,7 @@ on:
       timeout_minutes:
         description: >
           The job's bound: the agent's bound below, ~8 minutes of setup and downstream steps,
+          up to 7 for the Gradle wrapper warm-up (3 attempts of 2 minutes and 45 seconds of backoff),
           and 10 for a runner that sets BINGE_CI_CLAUDE_CODE_CACHE (see the README), where the
           first job per version can spend up to that filling the cache. A caller that passes
           its own value and sets the variable adds 10.
@@ -528,9 +529,20 @@ jobs:
             echo "::notice::No gradlew in the checkout, so there is no wrapper distribution to warm."
             exit 0
           fi
+          # The branch's gradlew and wrapper properties run here, so no write credential may be reachable
+          # from the workspace: drop what actions/checkout persisted (the extraheader and, in newer
+          # versions, includeIf entries pointing at a credentials file). Later steps push with GH_TOKEN.
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git config --local --get-regexp '^includeif\..*\.path$' | awk '{print $1}' | while read -r key; do
+            git config --local --unset-all "$key" || true
+          done || true
+          if git config --local --get-regexp 'extraheader|^includeif\.' >/dev/null 2>&1; then
+            echo "::error::A persisted git credential is still configured; refusing to run the branch's gradlew."
+            exit 1
+          fi
           # `sh`, not `./gradlew`: the file's mode stays as the repository has it.
           for attempt in 1 2 3; do
-            if timeout 300 sh ./gradlew --version >/dev/null; then
+            if timeout 120 sh ./gradlew --version >/dev/null; then
               echo "Gradle wrapper ready (attempt $attempt)."
               exit 0
             fi

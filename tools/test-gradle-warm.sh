@@ -88,6 +88,21 @@ run_step "three failures: fails the job with an error" 1 3 3
 [ "$(wc -l < "$work/sleeps")" -eq 2 ] && ok "backs off between attempts, not after the last" || fail "expected two sleeps, got $(wc -l < "$work/sleeps")"
 run_step "no gradlew: skipped, not failed" 0 none
 
+# No persisted credential may survive the step: the branch's gradlew runs in it. A scratch repository carries the
+# header actions/checkout writes and an includeIf entry; the stubbed wrapper records what it can still read.
+cred=$(mktemp -d -p "$work")
+git -C "$cred" init -q
+git -C "$cred" config http.https://github.com/.extraheader "AUTHORIZATION: basic c2VjcmV0"
+git -C "$cred" config "includeif.gitdir:$cred/.git.path" "$work/creds"
+printf '#!/bin/sh\ngit config --local --list > "%s/seen"\n' "$cred" > "$cred/gradlew"
+(cd "$cred" && env -i PATH="$work/bin:$PATH" HOME="$work" WORK="$work" bash "$work/step.1.sh" >/dev/null 2>&1) \
+  || fail "credential case: the step failed"
+if [ -f "$cred/seen" ] && ! grep -qiE 'extraheader|includeif' "$cred/seen"; then
+  ok "no persisted credential is configured when gradlew runs"
+else
+  fail "a persisted credential was still configured when gradlew ran"
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures failure(s)"
   exit 1
