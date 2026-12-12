@@ -120,27 +120,34 @@ gitlink_at() {
   return 0
 }
 
-# Commits whose pins the base branch put on this branch: every parent of a merge in <ref>..HEAD but
-# the first (the PR's own line), and the commit being merged while a merge is still open. Not the base
-# branch itself: a PR that bumps a pin has the base's old value there, and an agent that reverts the bump
-# would be reading it as one the base brought in. A pin moved by merging the base branch is not the agent moving it, and putting it back
-# makes the PR move the pin backwards, which submodule-pins.yml fails.
+# Where merging the base branch can have brought a pin in, as "<commit> <merge base>" lines: every
+# parent of a merge in <ref>..HEAD but the first (the PR's own line) against its merge base with that
+# first parent, and the commit being merged while a merge is still open against its merge base with
+# HEAD. The base branch only moved a pin if the commit's differs from its merge base's: a merge of a
+# branch that never touched the submodule carries the value the PR bumped the pin FROM, and an agent
+# that reverts the PR's bump must not be able to read that as one the base brought in. Putting back a
+# pin the base did move makes the PR move it backwards, which submodule-pins.yml fails.
 base_sources() {
   local -a line
-  local i
-  git rev-parse -q --verify MERGE_HEAD 2>/dev/null || true
+  local i mh
+  if mh=$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null); then
+    printf '%s %s\n' "$mh" "$(git merge-base HEAD "$mh" 2>/dev/null || true)"
+  fi
   # Each line is the merge, then its parents; the first parent is the PR's own line.
   while read -r -a line; do
-    for ((i = 2; i < ${#line[@]}; i++)); do printf '%s\n' "${line[i]}"; done
+    for ((i = 2; i < ${#line[@]}; i++)); do
+      printf '%s %s\n' "${line[i]}" "$(git merge-base "${line[1]}" "${line[i]}" 2>/dev/null || true)"
+    done
   done < <(git rev-list --merges --parents "$1"..HEAD 2>/dev/null)
 }
 
-# Whether <sha> is the pin of <path> on any of the base sources (the commits on stdin).
+# Whether <sha> is the pin of <path> on a source on stdin that moved it from its merge base.
 pin_from_base() {
-  local c
+  local c mb
   [ -n "$2" ] || return 1
-  while read -r c; do
-    [ -n "$c" ] && [ "$(gitlink_at "$c" "$1")" = "$2" ] && return 0
+  while read -r c mb; do
+    [ -n "$c" ] && [ "$(gitlink_at "$c" "$1")" = "$2" ] || continue
+    [ -z "$mb" ] || [ "$(gitlink_at "$mb" "$1")" != "$2" ] && return 0
   done
   return 1
 }
