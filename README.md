@@ -830,6 +830,33 @@ runners. By default it never spends minutes it cannot count.
   start. Re-run it, and it routes to own runners once the usage shows. With `trust_spending_limit` and no usage
   reading, it never shows: a re-run goes to hosted again until an own runner is idle.
 
+### Choosing a host
+
+Self-hosted build hosts can run several runners that share one job-slot limit, and GitHub assigns a job to whichever
+runner it likes, so a job can queue behind a full host while an identical runner elsewhere is idle. A runner cannot hand
+a job back, so `pick-runner.yml` can choose the host first. Set `own_hosts` and the worked caller is
+`callers/example/pick-runner-hosts.yml`. Unset, the router behaves exactly as above.
+
+- **`own_hosts`**: a JSON array of label sets in preference order, one per host. The **last label of each set is the
+  host label** that every runner on that host carries. The `runner` output is the chosen set, so later jobs need no
+  change. `own` is ignored and may be left out.
+- **Slots.** A host has `host_slots` slots (default 2), shared by every runner on it, whichever repository it belongs
+  to. A runner's weight is its `slot-N` label, and one without such a label counts as 1. A job's weight is
+  `slot_weight`, or with 0 (the default) the `slot-N` of the idle runner it would run on.
+- **`host_repos`**: a JSON array of `owner/repo` whose runners share the hosts. The caller is always counted.
+- **The choice.** A candidate is free when one of the caller's runners that carries every label of the set is online
+  and idle, and `host_slots` minus the summed weight of the busy runners that carry the host label, across
+  `host_repos`, leaves room for the job's weight. The first free candidate wins. If none is free the router follows
+  the same policy as when no own runner is idle: hosted while the month's minutes are under the line, otherwise
+  own runners, where the least loaded host wins (ties: the first). A host where the caller has no online runner is never
+  chosen as least loaded; if no host has one, the first candidate is used.
+- **When it cannot read.** If a repository in `host_repos` cannot be listed, no host's load is known. The first
+  candidate with an idle runner wins and the job does not fail. Pinned jobs, a missing token, an unreadable runner list
+  and `included_minutes: 0` output the first candidate.
+- **The token** (`router_token`) needs Administration: read on the caller **and on every repository in `host_repos`**.
+- Busy counts lag a moment behind a job starting, and two jobs choosing at once can pick the same host. The host's own
+  slot limit is still the guard; this only makes a full host less likely.
+
 ## Its own gate
 
 This repo ships no product code beyond the Gradle gates, so CI checks the things that can be
