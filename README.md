@@ -119,6 +119,13 @@ it finds to the agent's prompt as files it may not edit. Adding an allowlist tha
 needs no caller change. The rules inputs still apply alongside it. Pass an empty string to turn
 the derived list off.
 
+`author-conflicts` takes an optional `generated_files`: newline-separated globs naming files a build task
+writes, such as a translation-hash list. When every conflicted path matches, the bot does not read the
+conflict. It takes the default branch's copy, pushes the merge and says so on the PR. The bot has no
+toolchain, so the file stays stale, the PR's CI fails on it, and `author-ci-fix` runs the task. The caller
+has to run `author-ci-fix`, and the file's gate has to name the task in its failure. A conflict that also
+touches any other path goes to the agent as before. Empty, the default, turns it off.
+
 ## Fork PRs
 
 The bots refuse them, and that guard is deliberate. `fork-review.yml` is a separate, far more

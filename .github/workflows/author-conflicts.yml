@@ -85,6 +85,18 @@ on:
           A rule that fits both repos is usually too vague to bind either.
         type: string
         default: ''
+      generated_files:
+        description: >
+          Newline-separated globs naming files a build task writes, such as a translation-hash list, where
+          a merge conflict is mechanical: either side is wrong until the task runs again. A `*` matches
+          across `/`. When every conflicted path matches (and none was deleted on one side), the bot does
+          not read the conflict. It takes the default branch's copy, pushes the merge and says so on the PR.
+          That file is stale until regenerated, so the PR's CI fails on it and `author-ci-fix` runs the task:
+          the caller must run that workflow, and the file's gate has to name the task in its failure. This
+          bot has no build toolchain, so nothing here runs one. A conflict that also touches any other path
+          is left to the agent as before. Empty (the default) turns it off.
+        type: string
+        default: ''
       governed_extra_paths:
         description: >
           Repo-specific paths to add to the governed list, newline-separated. The base list
@@ -600,6 +612,80 @@ jobs:
             "$marker" "$DEFAULT_BRANCH" "$frames" "$outcome" | gh pr comment ${{ matrix.pr }} --body-file - \
             || echo "::warning::The merge landed and the recording was dispatched, but the comment could not be posted."
 
+      # A conflict made only of files a build task generates is not one to resolve by reading: either side is
+      # out of date, and the right content is what the task writes for the merged code. This bot has no
+      # toolchain by design, so it does not run the task. It takes the default branch's copy, pushes the
+      # merge and leaves the regeneration to `author-ci-fix`: the stale file fails the gate, and that bot
+      # runs on a failed CI of a labelled PR. The caller names the files in `generated_files`. Anything else
+      # - a path outside the list, a file one side deleted, a consumer with no author-ci-fix workflow - is
+      # left to the agent, and to today's bail.
+      #
+      # Pushed with the author app's token, not GITHUB_TOKEN, for the same reason as the frames above.
+      - name: Take the default branch's copy of generated files
+        id: generated
+        if: >
+          steps.branch.outputs.skip != 'true' && inputs.generated_files != '' &&
+          steps.merge.outputs.clean != 'true' && steps.merge.outputs.governed != 'true' &&
+          steps.png.outputs.taken != 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ steps.branch.outputs.sha }}
+          DEFAULT_BRANCH: ${{ inputs.default_branch }}
+          GENERATED_FILES: ${{ inputs.generated_files }}
+        run: |
+          set -uo pipefail
+          unmerged="${{ runner.temp }}/unmerged-paths"
+          [ -s "$unmerged" ] || exit 0
+          mapfile -d '' paths < "$unmerged"
+          [ ${#paths[@]} -gt 0 ] || exit 0
+
+          mapfile -t globs < <(sed -e 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$GENERATED_FILES" | sed '/^$/d')
+          [ ${#globs[@]} -gt 0 ] || exit 0
+
+          # Every unmerged path must match a glob and be one both sides changed (UU) or both added (AA): a
+          # file one side deleted has no copy to take. Matched by git's own pathspec, as the suppression
+          # files are, so `*` crosses `/` and no glob is ever evaluated by the shell.
+          declare -A listed=()
+          for glob in "${globs[@]}"; do
+            while IFS= read -r -d '' hit; do listed["$hit"]=1; done \
+              < <(git diff --name-only -z --diff-filter=U -- "$glob")
+          done
+          status=$(git status --porcelain=v1 | grep -E '^(UU|AA) ' || true)
+          for path in "${paths[@]}"; do
+            [ -n "${listed[$path]:-}" ] || { echo "Not only generated files ($path) - leaving it to the agent."; exit 0; }
+            grep -qxF -- "UU $path" <<<"$status" || grep -qxF -- "AA $path" <<<"$status" \
+              || { echo "$path was deleted on one side - leaving it to the agent."; exit 0; }
+          done
+
+          # Looked up before anything is pushed: with no CI-fix bot to regenerate it, the default branch's
+          # copy would stay stale and fail the PR's CI with nobody assigned to it.
+          if ! gh api "repos/${GH_REPO}/contents/.github/workflows/author-ci-fix.yml?ref=${DEFAULT_BRANCH}" --jq .name > /dev/null 2>&1; then
+            echo "No author-ci-fix workflow here - leaving it to the agent."
+            exit 0
+          fi
+
+          for path in "${paths[@]}"; do
+            git checkout --theirs -- "$path" && git add -- "$path" \
+              || { echo "::error::Could not take $DEFAULT_BRANCH's copy of $path."; git merge --abort || true; exit 1; }
+          done
+          git commit --no-edit \
+            || { echo "::error::Could not commit the merge."; git merge --abort || true; exit 1; }
+          if ! git push; then
+            echo "::error::Took the default branch's copy but the push was rejected; nothing landed."
+            exit 1
+          fi
+          echo "taken=true" >> "$GITHUB_OUTPUT"
+
+          files=$(printf '%s\n' "${paths[@]}" | head -20 | sed 's/^/- `/; s/$/`/')
+          if [ ${#paths[@]} -gt 20 ]; then files="$files"$'\n'"- and $(( ${#paths[@]} - 20 )) more"; fi
+          marker="<!-- conflict-generated:${SHA} -->"
+          existing=$(gh api "repos/${GH_REPO}/issues/${{ matrix.pr }}/comments?per_page=100" --paginate --jq '.[].body')
+          grep -qF "$marker" <<<"$existing" && exit 0
+          printf '%s\nThis PR conflicted with `%s` only in files a build task generates. I merged it in and took its copy of these files, which are out of date until the task runs again:\n\n%s\n\nCI will fail on them, and the CI-fix bot then regenerates them. If it does not, run the task that writes them and push.\n' \
+            "$marker" "$DEFAULT_BRANCH" "$files" | gh pr comment ${{ matrix.pr }} --body-file - \
+            || echo "::warning::The merge landed, but the comment could not be posted."
+
       # Named in the agent's prompt, before the rewrite replaces them: otherwise the agent finds
       # the governed paths modified, edits it did not make, and reports them as tampering.
       - name: Describe the governed-path rewrite for the agent
@@ -607,7 +693,8 @@ jobs:
         if: >
           steps.branch.outputs.skip != 'true' &&
           steps.merge.outputs.clean != 'true' && steps.merge.outputs.governed != 'true' &&
-          steps.png.outputs.taken != 'true'
+          steps.png.outputs.taken != 'true' &&
+          steps.generated.outputs.taken != 'true'
         env:
           GOVERNED_SCRIPT: ${{ steps.governed.outputs.script }}
         run: |
@@ -627,7 +714,8 @@ jobs:
         if: >
           steps.branch.outputs.skip != 'true' &&
           steps.merge.outputs.clean != 'true' && steps.merge.outputs.governed != 'true' &&
-          steps.png.outputs.taken != 'true'
+          steps.png.outputs.taken != 'true' &&
+          steps.generated.outputs.taken != 'true'
         env:
           GOVERNED_SCRIPT: ${{ steps.governed.outputs.script }}
         run: bash "$GOVERNED_SCRIPT" --rewrite
@@ -641,7 +729,8 @@ jobs:
         if: >
           steps.branch.outputs.skip != 'true' &&
           steps.merge.outputs.clean != 'true' && steps.merge.outputs.governed != 'true' &&
-          steps.png.outputs.taken != 'true'
+          steps.png.outputs.taken != 'true' &&
+          steps.generated.outputs.taken != 'true'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
           app-id: ${{ secrets.AUTHOR_APP_ID }}
@@ -663,7 +752,8 @@ jobs:
         if: >
           steps.branch.outputs.skip != 'true' &&
           steps.merge.outputs.clean != 'true' && steps.merge.outputs.governed != 'true' &&
-          steps.png.outputs.taken != 'true'
+          steps.png.outputs.taken != 'true' &&
+          steps.generated.outputs.taken != 'true'
         uses: ScottCooper92/binge-ci/.github/actions/agent-claude-cache@v1.0.70
         with:
           action_ref: 12dd8d74c712f5f3669365b2369b558c495b1104
@@ -685,7 +775,8 @@ jobs:
         if: >
           steps.branch.outputs.skip != 'true' &&
           steps.merge.outputs.clean != 'true' && steps.merge.outputs.governed != 'true' &&
-          steps.png.outputs.taken != 'true'
+          steps.png.outputs.taken != 'true' &&
+          steps.generated.outputs.taken != 'true'
         # A bound of its own, BELOW the job's. At timeout-minutes the whole job is CANCELLED, and
         # cancellation skips every ordinary step after it. A step timeout FAILS the step and leaves
         # the job alive: the reporter and the diagnostics upload, which carry always(), still run.
@@ -781,7 +872,8 @@ jobs:
         id: commit
         if: >
           steps.branch.outputs.skip != 'true' && steps.merge.outputs.clean != 'true' &&
-          steps.png.outputs.taken != 'true'
+          steps.png.outputs.taken != 'true' &&
+          steps.generated.outputs.taken != 'true'
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           GH_REPO: ${{ github.repository }}
