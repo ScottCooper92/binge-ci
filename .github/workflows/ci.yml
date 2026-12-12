@@ -206,6 +206,10 @@ jobs:
       - name: Test the runner router
         run: ./tools/test-pick-runner.sh
 
+      # The agent jobs build on a runner with no Gradle distribution, so the warm-up's retry, its failing loudly and its place before the agent are held here.
+      - name: Test the Gradle wrapper warm-up
+        run: ./tools/test-gradle-warm.sh
+
       # The re-record comment is built from the pushed commit, and the prompt and the review rules are held to the gate.
       - name: Test the screenshot re-record comment and its gate
         run: ./tools/test-rerecord-comment.sh
