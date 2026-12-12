@@ -286,6 +286,17 @@ if [ "$kept" != "lib" ]; then fail "the agent's pin was not named: '$kept'"
 elif [ "$(pin_at HEAD)" = "$agent" ]; then fail "the agent's pin stayed"
 else ok; fi
 
+# The PR bumped the pin and the agent reverts it to the base branch's value, with no merge: still put back.
+case=keeps-pins-committed-puts-back-a-revert-to-the-base-pin
+merged_pin_repo 'git reset -q --hard "$start" && git -C lib checkout -q "$second"'
+git update-ref refs/remotes/origin/main HEAD~1
+git add -A && git commit -qm "pr bumps the pin" && start=$(git rev-parse HEAD)
+git -C lib checkout -q "$first" && git add -A && git commit -qm "agent reverts the bump"
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ "$kept" != "lib" ]; then fail "the revert was not named: '$kept'"
+elif [ "$(pin_at HEAD)" != "$second" ]; then fail "HEAD pins $(pin_at HEAD), not the PR's $second"
+else ok; fi
+
 case=keeps-pins-still-puts-back-an-agent-pin-with-no-merge
 cd "$work/keeps-pins" && git reset -q --hard HEAD && git -C lib checkout -q "$first" && git add -A
 git commit -qm base3 --allow-empty && start=$(git rev-parse HEAD)
