@@ -952,6 +952,31 @@ jobs:
           set -euo pipefail
           echo "GRADLE_CACHE_URL=$CACHE_URL" >> "$GITHUB_ENV"
 
+      # A fresh self-hosted agent runner has no Gradle distribution, and the agent's first `./gradlew`
+      # downloads it. One run gave up on that download after two minutes and pushed a fix it had not built,
+      # which then failed CI. Fetching it here, with a retry, means a failure stops the job before the agent
+      # starts rather than producing an unverified push.
+      - name: Warm the Gradle wrapper
+        if: >
+          inputs.toolchain != 'none' && steps.pr.outputs.skip != 'true' && steps.guard.outputs.skip != 'true' &&
+          steps.log.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -f gradlew ]; then
+            echo "::notice::No gradlew in the checkout, so there is no wrapper distribution to warm."
+            exit 0
+          fi
+          # `sh`, not `./gradlew`: the file's mode stays as the repository has it.
+          for attempt in 1 2 3; do
+            if timeout 300 sh ./gradlew --version >/dev/null; then
+              echo "Gradle wrapper ready (attempt $attempt)."
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+          done
+          echo "::error::Could not download the Gradle wrapper distribution after 3 attempts. Failing here rather than letting the agent build without it."
+          exit 1
+
       # Pinned: this job hands an agent Bash, Edit, Write and a contents:write token.
       - name: Set up buf
         if: >
@@ -1807,6 +1832,30 @@ jobs:
         run: |
           set -euo pipefail
           echo "GRADLE_CACHE_URL=$CACHE_URL" >> "$GITHUB_ENV"
+
+      # A fresh self-hosted agent runner has no Gradle distribution, and the agent's first `./gradlew`
+      # downloads it. One run gave up on that download after two minutes and pushed a fix it had not built,
+      # which then failed CI. Fetching it here, with a retry, means a failure stops the job before the agent
+      # starts rather than producing an unverified push.
+      - name: Warm the Gradle wrapper
+        if: >
+          inputs.toolchain != 'none' && steps.decide.outputs.skip != 'true' && steps.log.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -f gradlew ]; then
+            echo "::notice::No gradlew in the checkout, so there is no wrapper distribution to warm."
+            exit 0
+          fi
+          # `sh`, not `./gradlew`: the file's mode stays as the repository has it.
+          for attempt in 1 2 3; do
+            if timeout 300 sh ./gradlew --version >/dev/null; then
+              echo "Gradle wrapper ready (attempt $attempt)."
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+          done
+          echo "::error::Could not download the Gradle wrapper distribution after 3 attempts. Failing here rather than letting the agent build without it."
+          exit 1
 
       - name: Set up buf
         if: >
