@@ -155,6 +155,13 @@ usage 100
 { runner a online true self-hosted app-build big slot-2; runner b online true self-hosted app-build small slot-2; } | runners
 expect_runner "every host full, minutes left: hosted" "$HOSTED_OUT"
 
+# A host with no online runner of the caller's is never the least loaded.
+usage 2900
+{ runner a online true self-hosted app-build big slot-2; runner b offline false self-hosted app-build small slot-2; } | runners
+expect_runner "both full, host 2's runner offline: host 1" "$BIG"
+{ runner a online true self-hosted app-build big slot-2; } | runners
+expect_runner "both full, the caller has no runner on host 2: host 1" "$BIG"
+
 # Weights: a weight-2 job needs both slots free.
 usage 2900
 { runner a online false self-hosted app-build big slot-2; runner b online false self-hosted app-build small slot-2; } | runners

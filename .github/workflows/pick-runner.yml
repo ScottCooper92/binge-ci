@@ -33,7 +33,8 @@ name: Pick runner
 # every label of the set is online and idle in the caller's repository AND host_slots minus the summed weight of the
 # busy runners carrying the host label, across `host_repos`, leaves room for the job. The first free candidate wins and
 # its label set is the `runner` output. None free counts as "no idle own runner" in 3 to 6 above, and where that ends
-# on own runners, the least loaded host wins (ties: the first). `own` is then only a fallback and may stay unset.
+# on own runners, the least loaded host wins (ties: the first). A host where the caller has no online runner is never chosen
+# as least loaded; with none online the first candidate is used. `own` is ignored then and may stay unset.
 # A repository in `host_repos` whose runners cannot be listed makes every host's load unknown: the first candidate with
 # an idle runner wins, and the job never fails for it.
 #
@@ -188,7 +189,7 @@ jobs:
             all=$(jq -s '[.[].runners[]]' <<<"$runners"); known=true
             for other in $(jq -r --arg me "$REPO" '[.[] | select(ascii_downcase != ($me | ascii_downcase))] | unique[]' <<<"$HOST_REPOS"); do
               if more=$(gh api "repos/$other/actions/runners?per_page=100" --paginate 2>/dev/null); then
-                all=$(jq -s '.[0] + [.[1].runners[]]' <(printf '%s' "$all") <(printf '%s' "$more"))
+                all=$(jq -s '.[0] + [.[1:][].runners[]]' <(printf '%s' "$all") <(printf '%s' "$more"))
               else
                 known=false
               fi
@@ -210,7 +211,7 @@ jobs:
                 OWN=$(jq -c --argjson i "$pick" '.[$i]' <<<"$OWN_HOSTS")
                 choose own "host $((pick + 1)) of $(jq length <<<"$OWN_HOSTS") has room: $(jq -c ".[$pick]" <<<"$loads")"
               fi
-              least=$(jq -r 'to_entries | (map(.value.used) | min) as $m | map(select(.value.used == $m)) | .[0].key' <<<"$loads")
+              least=$(jq -r 'to_entries | map(select(.value.online > 0)) as $c | if ($c | length) == 0 then 0 else (($c | map(.value.used) | min) as $m | $c | map(select(.value.used == $m)) | .[0].key) end' <<<"$loads")
             else
               pick=$(jq -r '[to_entries[] | select(.value.idle > 0)] | .[0].key // empty' <<<"$loads")
               if [ -n "$pick" ]; then
