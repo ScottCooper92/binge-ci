@@ -129,8 +129,8 @@ on:
         default: 100
       timeout_minutes:
         description: >
-          The job's bound: the agent's bound below, ~8 minutes of setup and downstream steps,
-          and 10 for a runner that sets BINGE_CI_CLAUDE_CODE_CACHE (see the README), where the
+          The job's bound: the agent's bound below, ~8 minutes of setup and downstream steps, up to
+          ~5.5 more when the Gradle wrapper warm-up has to retry a slow download, and 10 for a runner that sets BINGE_CI_CLAUDE_CODE_CACHE (see the README), where the
           first job per version can spend up to that filling the cache. A caller that passes
           its own value and sets the variable adds 10.
         type: number
@@ -522,15 +522,31 @@ jobs:
       - name: Warm the Gradle wrapper
         if: >
           inputs.toolchain != 'none' && steps.ctx.outputs.skip != 'true' && steps.rounds.outputs.skip != 'true'
+        # Three attempts at 90 s and 45 s of backoff: 5.25 minutes at worst, which the timeouts below count.
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           if [ ! -f gradlew ]; then
             echo "::notice::No gradlew in the checkout, so there is no wrapper distribution to warm."
             exit 0
           fi
+          # gradlew and the wrapper's properties come from the PR branch, and the checkout still holds the
+          # author app's write token. Drop it first so branch code never runs beside it: claude-code-action
+          # installs the agent's read-only credential later, and the push steps set their own remote URL.
+          # Newer checkouts keep it in a file in RUNNER_TEMP that an includeIf points at; older ones in an
+          # extraheader. Both go, and the step stops if either is still there.
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          while read -r key path; do
+            git config --local --unset-all "$key"
+            case "$path" in "$RUNNER_TEMP"/*) rm -f -- "$path" ;; esac
+          done < <(git config --local --get-regexp '^includeif\..*\.path$' || true)
+          if git config --local --get-regexp '(^http\..*extraheader$|^includeif\.)' >/dev/null; then
+            echo "::error::A checkout credential is still in the git config, so the PR's gradlew will not run beside it."
+            exit 1
+          fi
           # `sh`, not `./gradlew`: the file's mode stays as the repository has it.
           for attempt in 1 2 3; do
-            if timeout 300 sh ./gradlew --version >/dev/null; then
+            if timeout 90 sh ./gradlew --version >/dev/null; then
               echo "Gradle wrapper ready (attempt $attempt)."
               exit 0
             fi

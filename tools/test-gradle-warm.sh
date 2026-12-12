@@ -63,6 +63,20 @@ printf '#!/usr/bin/env bash\necho "$*" >> "$WORK/sleeps"\n' > "$work/bin/sleep"
 printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' > "$work/bin/timeout"
 chmod +x "$work/bin/sleep" "$work/bin/timeout"
 
+# The PR's gradlew must not run beside the checkout's write credential: seed both ways a checkout keeps one, and
+# have the stubbed wrapper write down what git config it can still see.
+cred_dir=$(mktemp -d -p "$work")
+git -C "$cred_dir" init -q
+mkdir -p "$work/tmp"
+printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic c2VjcmV0\n' > "$work/tmp/git-credentials-1.config"
+git -C "$cred_dir" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic c2VjcmV0"
+git -C "$cred_dir" config --local "includeIf.gitdir:$cred_dir/.git.path" "$work/tmp/git-credentials-1.config"
+printf '#!/bin/sh\ngit config --local --get-regexp "extraheader|^includeif" > "%s/seen" || : > "%s/seen"\n' "$cred_dir" "$cred_dir" > "$cred_dir/gradlew"
+log=$(cd "$cred_dir" && env -i PATH="$work/bin:$PATH" WORK="$work" RUNNER_TEMP="$work/tmp" bash "$work/step.1.sh" 2>&1) \
+  || fail "credential case: the step failed: $log"
+[ -f "$cred_dir/seen" ] && [ ! -s "$cred_dir/seen" ] && ok "no checkout credential is in the git config when gradlew runs" \
+  || fail "gradlew ran beside a credential: $(cat "$cred_dir/seen" 2>/dev/null)"
+[ ! -e "$work/tmp/git-credentials-1.config" ] && ok "the credential file under RUNNER_TEMP is removed" || fail "the credential file is still there"
 run_step() { # run_step <name> <expected rc> <failures before success|none for no gradlew> [expected attempts]
   local name=$1 want=$2 fails=$3 attempts=${4:-} dir rc=0 log
   dir=$(mktemp -d -p "$work"); : > "$work/sleeps"; : > "$dir/calls"
