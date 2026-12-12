@@ -297,6 +297,26 @@ if [ "$kept" != "lib" ]; then fail "the revert was not named: '$kept'"
 elif [ "$(pin_at HEAD)" != "$second" ]; then fail "HEAD pins $(pin_at HEAD), not the PR's $second"
 else ok; fi
 
+# The base branch moved only an unrelated file, the agent merged it, then reverted the PR's own bump. The merged
+# parent pins the value the PR bumped from, which the base did not move, so it is not one the base brought in.
+case=keeps-pins-puts-back-a-revert-after-an-unrelated-base-merge
+repo 'git -c protocol.file.allow=always submodule add -q "$work/sub-src" lib && git -C lib checkout -q "$first" && git add lib' \
+  'git -C lib checkout -q "$second"'
+start=$(git rev-parse HEAD)
+git checkout -q -b main-line HEAD~1 && git -C lib checkout -q "$first" && echo main > main.txt && git add -A && git commit -qm "main, no pin" \
+  && git update-ref refs/remotes/origin/main HEAD && git checkout -q pr
+git merge -q --no-edit origin/main
+git -C lib checkout -q "$first" && git add -A && git commit -qm "agent reverts the bump"
+kept=$(bash "$script" --keep-pins-committed "$start" 2>/dev/null)
+if [ "$kept" != "lib" ]; then fail "the committed revert was not named: '$kept'"
+elif [ "$(pin_at HEAD)" != "$second" ]; then fail "HEAD pins $(pin_at HEAD), not the PR's $second"
+else
+  git reset -q --hard "$start" && git merge -q --no-edit origin/main
+  git -C lib checkout -q "$first" && git add -A
+  kept=$(bash "$script" --keep-pins "$start" 2>/dev/null)
+  if [ "$kept" != "lib" ] || [ "$(git ls-files -s lib | awk '{print $2}')" != "$second" ]; then fail "the staged revert stayed: '$kept'"; else ok; fi
+fi
+
 case=keeps-pins-still-puts-back-an-agent-pin-with-no-merge
 cd "$work/keeps-pins" && git reset -q --hard HEAD && git -C lib checkout -q "$first" && git add -A
 git commit -qm base3 --allow-empty && start=$(git rev-parse HEAD)

@@ -58,7 +58,8 @@
 #   HEAD moves back to <ref>, so a run whose only change was a pin pushes nothing.
 #
 #   Both modes leave a pin alone when merging the base branch brought it in: its value is the one at a
-#   parent of a merge in <ref>..HEAD other than the first, or at MERGE_HEAD. An agent that merges the base branch picks up a pin move the PR did not make, and
+#   parent of a merge in <ref>..HEAD other than the first, or at MERGE_HEAD, and differs from the pin at
+#   the merge base. An agent that merges the base branch picks up a pin move the PR did not make, and
 #   putting it back would fail the PR's pin check. For --keep-pins the pin to keep is then HEAD's (or the
 #   open merge's), so a merge whose submodule checkout was never updated does not have `git add -A` stage
 #   the old commit over it. Known limit: a pin the agent moves again after such a merge goes back to
@@ -120,27 +121,36 @@ gitlink_at() {
   return 0
 }
 
-# Commits whose pins the base branch put on this branch: every parent of a merge in <ref>..HEAD but
-# the first (the PR's own line), and the commit being merged while a merge is still open. Not the base
-# branch itself: a PR that bumps a pin has the base's old value there, and an agent that reverts the bump
-# would be reading it as one the base brought in. A pin moved by merging the base branch is not the agent moving it, and putting it back
-# makes the PR move the pin backwards, which submodule-pins.yml fails.
+# Commits the base branch put on this branch, each with the merge base it came from, one "<commit> <base>"
+# per line: every parent of a merge in <ref>..HEAD but the first (the PR's own line), and the commit being
+# merged while a merge is still open. Not the base branch itself: a PR that bumps a pin has the base's old
+# value there, and an agent that reverts the bump would be reading it as one the base brought in. The merge
+# base is there because a parent that never touched a submodule still pins the value the PR bumped from.
+# A pin moved by merging the base branch is not the agent moving it, and putting it back makes the PR move
+# the pin backwards, which submodule-pins.yml fails.
 base_sources() {
   local -a line
   local i
-  git rev-parse -q --verify MERGE_HEAD 2>/dev/null || true
+  local open
+  if open=$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null); then
+    printf '%s %s\n' "$open" "$(git merge-base HEAD "$open" 2>/dev/null || true)"
+  fi
   # Each line is the merge, then its parents; the first parent is the PR's own line.
   while read -r -a line; do
-    for ((i = 2; i < ${#line[@]}; i++)); do printf '%s\n' "${line[i]}"; done
+    for ((i = 2; i < ${#line[@]}; i++)); do
+      printf '%s %s\n' "${line[i]}" "$(git merge-base "${line[1]}" "${line[i]}" 2>/dev/null || true)"
+    done
   done < <(git rev-list --merges --parents "$1"..HEAD 2>/dev/null)
 }
 
-# Whether <sha> is the pin of <path> on any of the base sources (the commits on stdin).
+# Whether <sha> is the pin of <path> on a base source (lines on stdin) that moved it from its merge base.
 pin_from_base() {
-  local c
+  local c b
   [ -n "$2" ] || return 1
-  while read -r c; do
-    [ -n "$c" ] && [ "$(gitlink_at "$c" "$1")" = "$2" ] && return 0
+  while read -r c b; do
+    [ -n "$c" ] || continue
+    [ "$(gitlink_at "$c" "$1")" = "$2" ] || continue
+    [ -z "$b" ] || [ "$(gitlink_at "$b" "$1")" != "$2" ] && return 0
   done
   return 1
 }
