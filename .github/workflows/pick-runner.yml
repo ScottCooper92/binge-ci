@@ -26,6 +26,9 @@ name: Pick runner
 #   5. None idle and the usage cannot be read: own, unless `trust_spending_limit: true`, which picks hosted and
 #      leaves the account's Actions spending limit to stop overspend.
 #   6. Otherwise -> own (the job queues for the next free own runner).
+# With `own_hosts` set, 1 and the `included_minutes: 0` half of 2 only rule hosted out: the host choice still runs,
+# and where no host has room the least loaded one is chosen. Only a missing token, or a caller runner list that
+# cannot be read, answers the first candidate without choosing.
 # Choosing a host: `own_hosts` is a JSON array of label sets in preference order, one per host, and the LAST label of
 # each set is the host label. Runners on one host share `host_slots` job slots (default 2) across every repository
 # whose runners sit there, and each runner's weight is its `slot-N` label (no such label counts as 1). A job's weight is
@@ -33,8 +36,9 @@ name: Pick runner
 # every label of the set is online and idle in the caller's repository AND host_slots minus the summed weight of the
 # busy runners carrying the host label, across `host_repos`, leaves room for the job. The first free candidate wins and
 # its label set is the `runner` output. None free counts as "no idle own runner" in 3 to 6 above, and where that ends
-# on own runners, the least loaded host wins (ties: the first). A host where the caller has no online runner is never chosen
-# as least loaded; with none online the first candidate is used. `own` is ignored then and may stay unset.
+# on own runners (pinned, no minutes, or past the line), the least loaded host wins (ties: the first). A host where the
+# caller has no online runner is never chosen as least loaded; with none online the first candidate is used. `own` is
+# ignored then and may stay unset.
 # A repository in `host_repos` whose runners cannot be listed makes every host's load unknown: the first candidate with
 # an idle runner wins, and the job never fails for it.
 #
@@ -59,7 +63,7 @@ on:
           '[["self-hosted","my-build","big"],["self-hosted","my-build","small"]]'. The last label of each set is
           the host label shared by every runner on that host. Empty (the default) keeps `own` and the behaviour
           without it. The `runner` output is then the chosen set, or the first candidate when the router cannot
-          choose (pinned, no token, unreadable).
+          choose (no token, unreadable runner list).
         type: string
         default: ''
       host_repos:
@@ -164,9 +168,14 @@ jobs:
           else
             jq -e 'length > 0' <<<"$OWN" >/dev/null || { echo "::error::own is empty and own_hosts is not set"; exit 1; }
           fi
-          [ "$PIN_OWN" = true ] && choose own "pinned to own runners"
-          [ -n "$GH_TOKEN" ] || choose own "no router token"
-          [ "${INCLUDED%.*}" -gt 0 ] 2>/dev/null || choose own "included_minutes not set"
+          if [ -z "$OWN_HOSTS" ]; then
+            [ "$PIN_OWN" = true ] && choose own "pinned to own runners"
+            [ -n "$GH_TOKEN" ] || choose own "no router token"
+            [ "${INCLUDED%.*}" -gt 0 ] 2>/dev/null || choose own "included_minutes not set"
+          else
+            # With hosts, a pin or a missing quota only rules hosted out; the host choice below still runs.
+            [ -n "$GH_TOKEN" ] || choose own "no router token"
+          fi
 
           # 3. Any own runner online and idle? Match on every label in `own`, case-insensitively.
           if ! runners=$(gh api "repos/$REPO/actions/runners?per_page=100" --paginate 2>/dev/null); then
@@ -223,6 +232,8 @@ jobs:
             # No host has room: the same as no idle own runner below. Where that stays on own runners, queue on the least loaded.
             OWN=$(jq -c --argjson i "$least" '.[$i]' <<<"$OWN_HOSTS")
             idle=0
+            [ "$PIN_OWN" = true ] && choose own "pinned to own runners; no host has room, so the least loaded one"
+            [ "${INCLUDED%.*}" -gt 0 ] 2>/dev/null || choose own "included_minutes not set; no host has room, so the least loaded one"
           fi
 
           # 4. Own runners all busy or offline: hosted while under the usage line.

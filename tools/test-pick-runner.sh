@@ -73,7 +73,7 @@ reset
 { runner a online true self-hosted Linux X64 app-build; runner b online true self-hosted Linux X64 app-build; } | runners
 usage 100
 expect "all own busy, usage under the line: hosted" hosted
-expect "pin_own wins over everything" own PIN_OWN=true
+expect "pin_own keeps a run on own runners whatever the queue and usage" own PIN_OWN=true
 expect "no token: own" own GH_TOKEN=
 expect "included_minutes 0: own" own INCLUDED=0
 usage 2700
@@ -200,9 +200,17 @@ mv "$work/bin/gh-real" "$work/bin/gh"
 reset
 usage 100
 { runner a online true self-hosted app-build big slot-2; runner b online true self-hosted app-build small slot-2; } | runners
-expect_runner "pin_own: the first host" "$BIG" PIN_OWN=true
+expect_runner "pin_own, all full: the least loaded host, here the first" "$BIG" PIN_OWN=true
 expect_runner "no token: the first host" "$BIG" GH_TOKEN=
-expect_runner "included_minutes 0: the first host" "$BIG" INCLUDED=0
+expect_runner "included_minutes 0, all full: the least loaded host, here the first" "$BIG" INCLUDED=0
+{ runner a online true self-hosted app-build big slot-2; runner b online true self-hosted app-build small slot-1; runner c online false self-hosted app-build small slot-1; } | runners
+expect_runner "pin_own, all full: the less loaded host" "$SMALL" PIN_OWN=true
+expect_runner "included_minutes 0, all full: the less loaded host" "$SMALL" INCLUDED=0
+{ runner a online true self-hosted app-build big slot-2; runner b online false self-hosted app-build small slot-2; } | runners
+expect_runner "pin_own, host 2 free: host 2, never hosted" "$SMALL" PIN_OWN=true
+expect_runner "included_minutes 0, host 2 free: host 2" "$SMALL" INCLUDED=0
+expect_runner "no token, host 2 free: still the first host" "$BIG" GH_TOKEN= PIN_OWN=true
+{ runner a online true self-hosted app-build big slot-2; runner b online true self-hosted app-build small slot-2; } | runners
 rm "$FIXTURES/runners.json"
 expect_runner "runners unreadable: the first host" "$BIG"
 { runner a online true self-hosted app-build big slot-2; runner b online true self-hosted app-build small slot-2; } | runners
