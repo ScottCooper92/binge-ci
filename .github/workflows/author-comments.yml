@@ -515,6 +515,14 @@ jobs:
           set -euo pipefail
           echo "GRADLE_CACHE_URL=$CACHE_URL" >> "$GITHUB_ENV"
 
+      # The checkout holds the author app's write token. claude-code-action later swaps in the agent's
+      # read-only one, but this does not depend on what a given version of it removes, and it holds
+      # whatever the toolchain is and whether the PR has a gradlew. Before anything runs the PR's code.
+      - name: Drop the checkout's credential
+        if: >
+          steps.ctx.outputs.skip != 'true' && steps.rounds.outputs.skip != 'true'
+        uses: ScottCooper92/binge-ci/.github/actions/drop-checkout-credential@v1.0.70
+
       # A fresh self-hosted agent runner has no Gradle distribution, and the agent's first `./gradlew`
       # downloads it. One run gave up on that download after two minutes and pushed a fix it had not built,
       # which then failed CI. Fetching it here, with a retry, means a failure stops the job before the agent
@@ -530,20 +538,8 @@ jobs:
             echo "::notice::No gradlew in the checkout, so there is no wrapper distribution to warm."
             exit 0
           fi
-          # gradlew and the wrapper's properties come from the PR branch, and the checkout still holds the
-          # author app's write token. Drop it first so branch code never runs beside it: claude-code-action
-          # installs the agent's read-only credential later, and the push steps set their own remote URL.
-          # Newer checkouts keep it in a file in RUNNER_TEMP that an includeIf points at; older ones in an
-          # extraheader. Both go, and the step stops if either is still there.
-          git config --local --unset-all http.https://github.com/.extraheader || true
-          while read -r key path; do
-            git config --local --unset-all "$key"
-            case "$path" in "$RUNNER_TEMP"/*) rm -f -- "$path" ;; esac
-          done < <(git config --local --get-regexp '^includeif\..*\.path$' || true)
-          if git config --local --get-regexp '(^http\..*extraheader$|^includeif\.)' >/dev/null; then
-            echo "::error::A checkout credential is still in the git config, so the PR's gradlew will not run beside it."
-            exit 1
-          fi
+          # gradlew and the wrapper's properties come from the PR branch; the step above has dropped the
+          # checkout's credential, so branch code never runs beside it.
           # `sh`, not `./gradlew`: the file's mode stays as the repository has it.
           for attempt in 1 2 3; do
             if timeout 90 sh ./gradlew --version >/dev/null; then

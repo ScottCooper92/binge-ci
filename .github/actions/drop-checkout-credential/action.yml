@@ -1,0 +1,22 @@
+name: Drop the checkout's credential
+description: >
+  Removes the credential actions/checkout left in the git config, whichever way that version keeps it,
+  and fails the step if any is still there. Run it before an agent job runs anything from the PR branch.
+
+# An action because three author workflows carry the same step and a reusable workflow can only hand
+# a script to a job that way. The checkout is made with the author app's write token. claude-code-action
+# later replaces that credential with the agent's read-only one, but what it replaces is a matter of
+# its own version, so this does not rely on it: the write token is gone before the agent starts, with
+# no condition on the toolchain or on a gradlew being present.
+#
+# What the step that calls it still has to carry, because an action cannot set it for its caller:
+# the same `if:` as the agent step, so a run that skipped the checkout skips this too.
+
+runs:
+  using: composite
+  steps:
+    - name: Remove the credential
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "${ACTION_PATH}/drop-checkout-credential.sh"
