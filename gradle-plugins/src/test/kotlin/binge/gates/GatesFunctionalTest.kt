@@ -103,6 +103,42 @@ class GatesFunctionalTest {
         assertTheBanFires("check", withKotlin = true)
     }
 
+    // The rename in detekt 2.0.0-alpha.7 left the old `classpath` unread: wiring it there passes every probe silently.
+    @Test
+    fun `detekt gate resolves types on a detekt that renamed the classpath to libraries`() {
+        build(
+            """
+            plugins {
+                id("org.jetbrains.kotlin.jvm")
+                id("binge.gates.detekt")
+            }
+            $REPOSITORIES
+            """.trimIndent(),
+        )
+        assertTheBanFires("check", withKotlin = true, renamedDetekt = true)
+    }
+
+    // What a consumer gets with `includeBuild`: the rules come from the plugin's jar, which `commentRulesLocation()` must find.
+    @Test
+    fun `commentRules finds the rules in a real detekt run when the plugin is loaded from its jar`() {
+        build(
+            """
+            plugins {
+                id("org.jetbrains.kotlin.jvm")
+                id("binge.gates.detekt")
+            }
+            $REPOSITORIES
+            detektGate { commentRules = true }
+            """.trimIndent(),
+        )
+        write("detekt.yml", "binge:\n  BannerComment:\n    active: true\n")
+        write("src/main/kotlin/sample/Banner.kt", "package sample\n\n// ------ Section ------\nconst val X = 1\n")
+
+        val failing = runner("detekt", withKotlin = true, fromJar = true).buildAndFail()
+
+        assertTrue(failing.output.contains("BannerComment"), failing.output)
+    }
+
     @Test
     fun `detekt gate adds the comment rules to the detekt run only when asked`() {
         val printer =
@@ -679,16 +715,17 @@ class GatesFunctionalTest {
         task: String,
         withKotlin: Boolean,
         withAndroid: Boolean = false,
+        renamedDetekt: Boolean = false,
     ) {
         write("detekt.yml", "potential-bugs:\n  UnsafeCallOnNullableType:\n    active: true\n")
         write("src/main/kotlin/sample/Length.kt", "package sample\n\nfun length(text: String?): Int = text!!.length\n")
 
-        val failing = runner(task, withKotlin, withAndroid).buildAndFail()
+        val failing = runner(task, withKotlin, withAndroid, renamedDetekt).buildAndFail()
 
         assertTrue(failing.output.contains("UnsafeCallOnNullableType"), failing.output)
 
         write("src/main/kotlin/sample/Length.kt", "package sample\n\nfun length(text: String?): Int = text?.length ?: 0\n")
-        runner(task, withKotlin, withAndroid).build()
+        runner(task, withKotlin, withAndroid, renamedDetekt).build()
     }
 
     private companion object {
@@ -728,16 +765,26 @@ class GatesFunctionalTest {
         task: String,
         withKotlin: Boolean = false,
         withAndroid: Boolean = false,
+        renamedDetekt: Boolean = false,
+        fromJar: Boolean = false,
     ): GradleRunner =
         GradleRunner
             .create()
             .withProjectDir(root)
             .withPluginClasspath(
-                PluginUnderTestMetadataReading.readImplementationClasspath() +
+                (if (fromJar) listOf(File(System.getProperty("pluginJar"))) else emptyList()) +
+                    implementationClasspath(renamedDetekt) +
                     (if (withKotlin) classpath("testKitKotlin") else emptyList()) +
                     (if (withAndroid) classpath("testKitAndroid") else emptyList()),
             )
             .withArguments(task, "--stacktrace")
+
+    // The gate is built against one detekt; the swap puts the next one in its place, with everything that version needs.
+    private fun implementationClasspath(renamedDetekt: Boolean): List<File> {
+        val built = PluginUnderTestMetadataReading.readImplementationClasspath()
+        if (!renamedDetekt) return built
+        return built.filterNot { it.name.startsWith("detekt-") } + classpath("testKitDetektRenamed")
+    }
 
     private fun classpath(property: String): List<File> = System.getProperty(property).split(File.pathSeparator).map(::File)
 }

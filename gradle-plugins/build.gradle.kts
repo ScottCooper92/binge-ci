@@ -23,6 +23,10 @@ kotlin {
 // that does not use Kotlin does. AGP is supplied the same way, to the Android fixture alone.
 val testKitKotlin: Configuration = configurations.create("testKitKotlin")
 val testKitAndroid: Configuration = configurations.create("testKitAndroid")
+// The detekt Gradle plugin that renamed the task's `classpath` to `libraries`. A fixture swaps it in for the one the gate
+// is built against, so type resolution is tested on both sides of the rename. Fixed on purpose: it is the first version
+// with the rename, not one to keep current.
+val testKitDetektRenamed: Configuration = configurations.create("testKitDetektRenamed")
 
 dependencies {
     // binge.gates.detekt applies the detekt plugin itself, so it ships with these plugins.
@@ -39,6 +43,7 @@ dependencies {
     compileOnly(libs.android.gradlePlugin)
     testKitKotlin(libs.kotlin.gradlePlugin)
     testKitAndroid(libs.android.gradlePlugin)
+    testKitDetektRenamed("dev.detekt:detekt-gradle-plugin:2.0.0-alpha.7")
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
     testRuntimeOnly(libs.junit.platform.launcher)
@@ -53,11 +58,12 @@ tasks.test {
     // The comment rules are tested as they ship: in this plugin's jar, loaded by a real detekt run.
     dependsOn(tasks.jar)
     systemProperty("pluginJar", tasks.jar.get().archiveFile.get().asFile.absolutePath)
-    inputs.files(testKitKotlin, testKitAndroid)
+    inputs.files(testKitKotlin, testKitAndroid, testKitDetektRenamed)
     // The design-system tests read the fragments from outside this build, so an edit to one has to rerun them.
     inputs.files(fileTree("../detekt") { include("*.yml") }).withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("testKitKotlin", testKitKotlin.asPath)
     systemProperty("testKitAndroid", testKitAndroid.asPath)
+    systemProperty("testKitDetektRenamed", testKitDetektRenamed.asPath)
     useJUnitPlatform()
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

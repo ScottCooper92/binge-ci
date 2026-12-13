@@ -69,12 +69,14 @@ internal object KotlinTypeResolution {
             val javaClasses =
                 (this as? KotlinJvmAndroidCompilation)?.compileJavaTaskProvider?.flatMap { it.destinationDirectory }
             project.tasks.withType(Detekt::class.java).configureEach {
-                classpath.from(classpathFiles, outputClasses)
-                if (javaClasses != null) classpath.from(javaClasses)
+                val typeResolution = typeResolutionFiles(this)
+                typeResolution.from(classpathFiles, outputClasses)
+                if (javaClasses != null) typeResolution.from(javaClasses)
             }
             project.tasks.withType(DetektCreateBaselineTask::class.java).configureEach {
-                classpath.from(classpathFiles, outputClasses)
-                if (javaClasses != null) classpath.from(javaClasses)
+                val typeResolution = typeResolutionFiles(this)
+                typeResolution.from(classpathFiles, outputClasses)
+                if (javaClasses != null) typeResolution.from(javaClasses)
             }
         }
     }
