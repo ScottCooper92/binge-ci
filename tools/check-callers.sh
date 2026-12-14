@@ -41,13 +41,13 @@
 # And the EVENT. GitHub restricts `pull_request_target` on a public repository by default, and a caller
 # that uses it ends in `startup_failure` with nothing on the PR (#515). The check cannot ask GitHub
 # whether a repository is public, so it is told: BINGE_CI_PUBLIC_CALLERS is a space-separated list of
-# the callers/<name>/ directories whose repository is public, and the default is the three public
+# the callers/<name>/ directories whose repository is public, and the default is the five public
 # consumers. This repository is public, so every self-*.yml is held to it. A consumer that becomes
 # public is added to the default here, or named in the variable, in the same change.
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
-public_callers=${BINGE_CI_PUBLIC_CALLERS-binge-seerr binge-design-system binge-companions}
+public_callers=${BINGE_CI_PUBLIC_CALLERS-binge-seerr binge-design-system binge-companions binge-archive ephyra}
 shopt -s nullglob
 
 keys() { # $1=file  $2=start regex  $3=stop regex  $4=key indent  $5=key charclass
