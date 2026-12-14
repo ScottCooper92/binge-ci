@@ -6,10 +6,12 @@ run-name: >-
       || github.ref_name }}
 
 # This repository's own caller - see self-review.yml for why it pins the release tag rather
-# than `./`. pull_request_target is load-bearing here, and the called workflow runs `git
-# merge` and `git push` and nothing else - see its header before adding anything.
+# than `./`. This repository is public, so it uses `pull_request`: GitHub restricts
+# `pull_request_target` on public repositories. See the called workflow's header for what
+# that costs. It runs `git merge` and `git push` and nothing else - see its header before
+# adding anything.
 on:
-  pull_request_target:
+  pull_request:
     # `edited` covers a base change. `ready_for_review` covers a stack opened as
     # drafts and promoted one at a time - a draft retargeted while staged has no other
     # moment to be caught up. `opened` and `labeled` cover a PR opened onto a base

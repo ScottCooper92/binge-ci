@@ -10,12 +10,11 @@ run-name: >-
 
 # Thin caller. The workflow itself lives in ScottCooper92/binge-ci.
 #
-# `pull_request_target`, NOT `pull_request`, and this is load-bearing: a
-# `pull_request` workflow is read from the PR's HEAD branch, so it could never run
-# for a PR whose branch predates it - which is circular, because the branch acquires
-# it by the very merge this workflow performs. See the called workflow's header for
-# why the trigger's usual hazard does not apply to it, and for why no execution step
-# may ever be added there.
+# `pull_request_target` is for a PRIVATE repository only: GitHub restricts it on public ones,
+# where a caller that uses it ends in `startup_failure`. It is read from the BASE branch, so it
+# runs for a PR whose branch predates this file and while the PR conflicts with its base. A
+# public repository uses `pull_request`; see the called workflow's header for the cost. That
+# header also says why no execution step may ever be added there.
 #
 # Do NOT add a `concurrency:` block here - the called workflow has one, keyed per PR.
 on:
