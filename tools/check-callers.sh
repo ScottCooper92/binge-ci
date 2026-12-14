@@ -37,9 +37,17 @@
 # `write` satisfies `read`. The grant is the calling job's own `permissions:` block when it has one, which REPLACES
 # the workflow's rather than adding to it, and the top-level block otherwise (#285). Input TYPES are checked too - a caller passing `'50'` to a
 # `type: number` input, or `'false'` to a boolean, is the same startup_failure with no log.
+#
+# And the EVENT. GitHub restricts `pull_request_target` on a public repository by default, and a caller
+# that uses it ends in `startup_failure` with nothing on the PR (#515). The check cannot ask GitHub
+# whether a repository is public, so it is told: BINGE_CI_PUBLIC_CALLERS is a space-separated list of
+# the callers/<name>/ directories whose repository is public, and the default is the four public
+# consumers. This repository is public, so every self-*.yml is held to it. A consumer that becomes
+# public is added to the default here, or named in the variable, in the same change.
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
+public_callers=${BINGE_CI_PUBLIC_CALLERS-binge-seerr binge-design-system binge-companions binge-archive}
 shopt -s nullglob
 
 keys() { # $1=file  $2=start regex  $3=stop regex  $4=key indent  $5=key charclass
@@ -234,6 +242,16 @@ for orig in "${callers[@]}"; do
     f && /^      [a-z_]+:/ { name=$0; sub(/:.*/,"",name); gsub(/ /,"",name); req=0 }
     f && /^        required: *true/ { if (name != "") print name }
   ' "$reusable" | sort -u)
+  # Whether this caller's repository is public, and the trigger is read from the non-comment lines only.
+  is_public=false
+  case "$orig" in
+    .github/workflows/self-*) is_public=true ;;
+    callers/*/*) case " $public_callers " in *" $(basename "$(dirname "$orig")") "*) is_public=true ;; esac ;;
+  esac
+  bad_event=""
+  if [ "$is_public" = true ] && grep -qE '^[^#]*\bpull_request_target\b' "$caller"; then
+    bad_event="pull_request_target in a public repository's caller; use pull_request"
+  fi
   inherit=false
   if grep -qE '^    secrets: *inherit *$' "$caller"; then
     inherit=true
@@ -285,7 +303,7 @@ for orig in "${callers[@]}"; do
   if [ "$inherit" = false ]; then
     undeclared_secrets=$(comm -13 <(printf '%s\n' "$secrets") <(printf '%s\n' "$passed") | grep -v '^$')
   fi
-  if [ -n "$bad" ] || [ -n "$missing" ] || [ -n "$undeclared_secrets" ] || [ -n "$unset_req" ] || [ -n "$missing_perms" ] || [ -n "$bad_types" ]; then
+  if [ -n "$bad" ] || [ -n "$missing" ] || [ -n "$undeclared_secrets" ] || [ -n "$unset_req" ] || [ -n "$missing_perms" ] || [ -n "$bad_types" ] || [ -n "$bad_event" ]; then
     fail=1; echo "FAIL $label"
     [ -n "$bad" ]           && echo "     undeclared inputs:   $(echo "$bad")"
     [ -n "$unset_req" ]     && echo "     required not passed: $(echo "$unset_req")"
@@ -293,6 +311,7 @@ for orig in "${callers[@]}"; do
     [ -n "$undeclared_secrets" ] && echo "     undeclared secrets:  $(echo "$undeclared_secrets")"
     [ -n "$missing_perms" ] && echo "     permissions the caller must declare: ${missing_perms% }"
     [ -n "$bad_types" ]     && echo "     inputs of the wrong type: ${bad_types% }"
+    [ -n "$bad_event" ]     && echo "     trigger: $bad_event"
   else
     echo "ok   $label  ($(printf '%s\n' "$used" | grep -c .) inputs, $(printf '%s\n' "$passed" | grep -c .) secrets, against $against)"
   fi

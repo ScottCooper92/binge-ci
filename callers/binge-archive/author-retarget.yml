@@ -1,6 +1,6 @@
 name: Author - catch up a retargeted PR
 
-# Which PR this run is for. This one triggers on pull_request_target, so unlike the workflow_run
+# Which PR this run is for. This one triggers on pull_request, so unlike the workflow_run
 # bots its run is already associated with the PR; the title still helps in the Actions list, where
 # the runs otherwise differ only by timestamp.
 run-name: >-
@@ -10,16 +10,16 @@ run-name: >-
 
 # Thin caller. The workflow itself lives in ScottCooper92/binge-ci.
 #
-# `pull_request_target`, NOT `pull_request`, and this is load-bearing: a
-# `pull_request` workflow is read from the PR's HEAD branch, so it could never run
-# for a PR whose branch predates it - which is circular, because the branch acquires
-# it by the very merge this workflow performs. See the called workflow's header for
-# why the trigger's usual hazard does not apply to it, and for why no execution step
-# may ever be added there.
+# `pull_request`, not `pull_request_target`: GitHub restricts the latter on public
+# repositories, and a caller that uses it ends in `startup_failure` with nothing on the PR.
+# The cost is that the caller is read from the PR's branch, so a branch cut before it
+# reached the default branch never runs it, and it does not run while the PR conflicts with
+# its base (author-conflicts covers that PR). See the called workflow's header for why the
+# job is safe on either event, and for why no execution step may ever be added there.
 #
 # Do NOT add a `concurrency:` block here - the called workflow has one, keyed per PR.
 on:
-  pull_request_target:
+  pull_request:
     # `edited` covers a base change. `ready_for_review` covers a stack opened as
     # drafts and promoted one at a time - a draft retargeted while staged has no other
     # moment to be caught up. `opened` and `labeled` cover a PR opened onto a base

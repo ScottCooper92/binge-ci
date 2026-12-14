@@ -146,4 +146,41 @@ expect two-jobs-ok pass
 two_jobs two-jobs-bad-second "      bogus: 1"
 expect two-jobs-bad-second fail "undeclared inputs:   bogus"
 
+# The trigger. A caller in a public repository must not use `pull_request_target`; one in a private
+# repository may. The check is told which callers/<name>/ are public, here through the variable.
+event_fixture() { # $1=name  $2=the `on:` block
+  fixture "$1" "$TOP_WRITE" ""
+  mkdir -p "$work/$1/callers/pubrepo"
+  sed "s|^on: push|$2|" "$work/$1/callers/c/device-smoke.yml" > "$work/$1/callers/pubrepo/device-smoke.yml"
+  rm -rf "$work/$1/callers/c"
+}
+expect_public() { # $1=name  $2=pass|fail  $3=text  $4=the public-callers list
+  local name=$1 want=$2 text=${3:-} status=0
+  (cd "$work/$name" && BINGE_CI_PUBLIC_CALLERS=$4 ./tools/check-callers.sh) > "$work/$name.out" 2>&1 || status=$?
+  local got=pass
+  [ "$status" -eq 0 ] || got=fail
+  if [ "$got" = "$want" ] && { [ -z "$text" ] || grep -qF -- "$text" "$work/$name.out"; }; then
+    echo "ok    $name: ${want}, as expected"
+  else
+    echo "FAIL  $name: expected it to $want${text:+ with \"$text\"}, exit $status:"
+    sed 's/^/      /' "$work/$name.out"
+    failures=1
+  fi
+}
+
+event_fixture public-target "on: { pull_request_target: { types: [opened] } }"
+expect_public public-target fail "pull_request_target in a public repository's caller" "pubrepo"
+
+event_fixture public-flow-target "on: [pull_request_target]"
+expect_public public-flow-target fail "pull_request_target in a public repository's caller" "other pubrepo"
+
+event_fixture public-pr "on: { pull_request: { types: [opened] } }"
+expect_public public-pr pass "" "pubrepo"
+
+event_fixture private-target "on: { pull_request_target: { types: [opened] } }"
+expect_public private-target pass "" "other"
+
+event_fixture public-comment-only "on: push # not pull_request_target"
+expect_public public-comment-only pass "" "pubrepo"
+
 exit $failures

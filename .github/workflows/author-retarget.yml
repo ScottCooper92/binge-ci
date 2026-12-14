@@ -12,15 +12,31 @@ name: Author - catch up a retargeted PR
 # changes and fires `synchronize`, which is the CI trigger and so the review
 # trigger. A rebase would need a force-push over the author bot's own commits.
 #
-# THE CALLER MUST USE `pull_request_target`, not `pull_request`, and it is
-# load-bearing. A `pull_request` workflow is read from the PR's HEAD branch, so it
-# can never run for a PR whose branch predates it - circular, because the branch
-# acquires it by the very merge this performs. `pull_request_target` is read from
-# the BASE branch and runs regardless of what the branch carries.
+# THE CALLER'S EVENT FOLLOWS THE REPOSITORY'S VISIBILITY. A public repository's caller
+# must use `pull_request`. GitHub restricts `pull_request_target` on public repositories by
+# default (enforced from 2 December 2026), and a caller that still uses it ends in
+# `startup_failure`: no job, nothing on the PR. A private repository may keep
+# `pull_request_target`, which is read from the BASE branch and so runs for a PR whose
+# branch predates the caller. `tools/check-callers.sh` fails a public repository's caller
+# that uses it.
 #
-# That trigger is dangerous when a workflow EXECUTES checked-out PR code with the
-# base repo's secrets in scope. This job runs `git merge` and `git push` and
-# nothing else. Do not add an execution step here.
+# What `pull_request` costs, and a public repository accepts:
+# - The caller is read from the PR's branch, merged with its base. A branch cut before the
+#   caller reached the default branch never runs it. That file has been on the default
+#   branches for a long time, so the case is rare.
+# - It does not run while the PR conflicts with its base, because GitHub builds no merge
+#   commit to read it from. author-conflicts covers that PR.
+#
+# The job works on both events. Every field it reads (`pull_request.number`, `.draft`,
+# `.base.ref`, `.head.ref`, `.head.repo.full_name`, `.head.sha`, `changes.base`, `action`)
+# is in both payloads, and the concurrency key is the same. A same-repository PR gets the
+# secrets on `pull_request`, and the fork check below refuses the rest, so a fork's PR never
+# reaches the token mint. A Dependabot PR gets no secrets on `pull_request`; the bots act
+# only on PRs labelled `agent`, which that is not.
+#
+# Whichever event, this job runs `git merge` and `git push` and nothing else. It holds the
+# base repository's secrets while it has the PR's code checked out. Do not add an execution
+# step here.
 #
 # The caller must NOT add a `concurrency:` block; this workflow has one.
 on:
