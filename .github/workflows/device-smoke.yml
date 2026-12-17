@@ -293,7 +293,7 @@ jobs:
       # takes the newest entry whatever revisions it holds and records what it got, for the save to
       # compare with.
       - name: Restore AVD cache
-        uses: ScottCooper92/binge-ci/.github/actions/restore-avd-cache@v1.0.72
+        uses: ScottCooper92/binge-ci/.github/actions/restore-avd-cache@v1.0.73
         with:
           device: ${{ inputs.device }}
           api-level: ${{ inputs.api_level }}
@@ -416,7 +416,7 @@ jobs:
         if: >-
           ${{ !cancelled() && steps.setup-device.outcome == 'success' &&
           github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.default_branch) }}
-        uses: ScottCooper92/binge-ci/.github/actions/save-avd-cache@v1.0.72
+        uses: ScottCooper92/binge-ci/.github/actions/save-avd-cache@v1.0.73
         with:
           device: ${{ inputs.device }}
           api-level: ${{ inputs.api_level }}
