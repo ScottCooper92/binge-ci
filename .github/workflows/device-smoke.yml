@@ -18,15 +18,18 @@ name: Device smoke
 # The AVD, its system image and the emulator package are cached through restore-avd-cache and
 # save-avd-cache. The save runs only on a push to the default branch, so a dispatch or a scheduled
 # run reads the canonical entry without overwriting it. It is gated on the setup step rather than
-# the job: the AVD is valid once setup succeeds, whatever the tests then do.
+# the job: the AVD is valid once setup succeeds, whatever the tests then do. Even then it saves only
+# when that helps: the restore missed, the entry held other emulator or system image revisions than
+# the run ended with, or setup created the AVD again because the restored one would not boot. A run
+# that restored a current entry neither saves nor deletes. The revisions are in the key, so a new
+# entry never needs the old one deleted first; the superseded ones are deleted after it is saved.
 #
 # The caller owns the triggers and the concurrency group. A scheduled run should have a group of its
 # own, or a push cancels it mid-run and the cancellation reads as a failure. The caller also owns
 # any report on a red scheduled run: the nightly-report action does that from a job of its own.
 #
-# The caller must hold `actions: write`. save-avd-cache deletes the previous entry with
-# `gh cache delete` before saving, and without the permission that delete fails quietly and the
-# cache freezes at its first content.
+# The caller must hold `actions: write`. save-avd-cache deletes the entries a new save supersedes
+# with `gh cache delete`, and without the permission they pile up until GitHub evicts them.
 on:
   workflow_call:
     inputs:
@@ -286,7 +289,9 @@ jobs:
           fi
           echo "/dev/kvm present and writable."
 
-      # A miss is not a failure: setup below falls back to the full download and boot.
+      # A miss is not a failure: setup below falls back to the full download and boot. The restore
+      # takes the newest entry whatever revisions it holds and records what it got, for the save to
+      # compare with.
       - name: Restore AVD cache
         uses: ScottCooper92/binge-ci/.github/actions/restore-avd-cache@v1.0.72
         with:
@@ -405,7 +410,8 @@ jobs:
           exit "$missing"
 
       # A custom `if:` gets an implicit success() unless it names a status function, so without
-      # !cancelled() a failing test step would skip the save and the cache would never fill.
+      # !cancelled() a failing test step would skip the save and the cache would never fill. This
+      # gate says where a save may happen; the action decides whether one is worth it.
       - name: Save AVD cache
         if: >-
           ${{ !cancelled() && steps.setup-device.outcome == 'success' &&

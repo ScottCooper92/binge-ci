@@ -31,7 +31,7 @@ concurrency:
   group: device-smoke-${{ github.event_name == 'schedule' && 'weekly' || inputs.ref || github.ref }}
   cancel-in-progress: true
 
-# actions: write is for the AVD cache save, which deletes the previous entry first. The called
+# actions: write is for the AVD cache save, which deletes the entries it supersedes. The called
 # workflow cannot hold more than this.
 permissions:
   contents: read

@@ -3,7 +3,10 @@ description: >
   Saves the Gradle Managed Device state restore-avd-cache reads back: the created AVD (with its
   post-boot snapshot), its downloaded system image package and the emulator package. Call only
   after a run that actually populated all three, gated by the caller's `if:` to a push to its
-  default branch so PR and manual-dispatch runs don't thrash the canonical cache entry.
+  default branch so PR and manual-dispatch runs don't thrash the canonical cache entry. It saves
+  only when that helps: the restore missed, the entry held other emulator or system image
+  revisions than the run ended with, or the AVD was created again. A run that restored a current
+  entry neither deletes nor saves.
 
 inputs:
   device:
@@ -27,22 +30,16 @@ inputs:
     default: ''
   github-token:
     description: >
-      A token with `actions: write` on the caller's repository, for `gh cache delete`
-      (actions/cache/save alone cannot overwrite an existing key). The caller's job must hold
-      `actions: write` for the token to carry it.
+      A token with `actions: write` on the caller's repository, for `gh cache delete` of the
+      entries a new save supersedes. The caller's job must hold `actions: write` for the token to
+      carry it. Without it the old entries stay until GitHub evicts them.
     required: true
 
 runs:
   using: composite
   steps:
-    # The key is fixed (not content-hashed against the AVD's own bytes), because there is nothing
-    # meaningful to hash - a snapshot's content changes on every boot regardless of whether anything
-    # about the device config did. actions/cache/save refuses to overwrite an existing key, so the
-    # previous entry is deleted first; a delete on a first-ever save (no entry yet) is expected to
-    # report not-found and is not a failure.
-    #
-    # The root and key are resolved in a run: step because the env expression context does not
-    # carry the runner's own variables (#69). Keep the key in step with restore-avd-cache.
+    # The root and base come out of a run: step because the env expression context does not carry
+    # the runner's own variables (#69). Keep the base in step with restore-avd-cache.
     - id: resolve
       shell: bash
       env:
@@ -60,23 +57,69 @@ runs:
         fi
         {
           echo "root=$root"
-          echo "key=gmd-avd-${GITHUB_REPOSITORY}-${RUNNER_OS}-${DEVICE}-${API_LEVEL}-${IMAGE_SOURCE}-${DEFAULT_BRANCH}-v1"
+          echo "base=gmd-avd-${GITHUB_REPOSITORY}-${RUNNER_OS}-${DEVICE}-${API_LEVEL}-${IMAGE_SOURCE}-${DEFAULT_BRANCH}"
         } >> "$GITHUB_OUTPUT"
 
-    - name: Delete the previous cache entry
+    # The whole decision, with its inputs read from the SDK, the AVD and the files restore-avd-cache
+    # left. The key carries the emulator and system image revisions, so "out of date" is a
+    # comparison of two keys, and a save never needs the old entry deleted first: a different
+    # revision is a different key. A snapshot's bytes change on every boot, so nothing about the
+    # AVD itself is worth comparing except whether setup created it again (its config.ini mtime).
+    # No revisions readable means setup did not populate the SDK, and saving would write an entry
+    # that no later run could tell from a good one, so that run saves nothing.
+    - id: decide
       shell: bash
       env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        GH_REPO: ${{ github.repository }}
-        CACHE_KEY: ${{ steps.resolve.outputs.key }}
+        ROOT: ${{ steps.resolve.outputs.root }}
+        BASE: ${{ steps.resolve.outputs.base }}
+        DEVICE: ${{ inputs.device }}
+        API_LEVEL: ${{ inputs.api-level }}
       run: |
         set -euo pipefail
-        gh cache delete "$CACHE_KEY" || true
+        rev() { sed -n 's/^Pkg\.Revision=//p' "$1" 2> /dev/null | head -n 1 | tr -c 'A-Za-z0-9.\n' '_' || true; }
+        emulator=$(rev "$ROOT/emulator/source.properties")
+        images=""
+        for f in "$ROOT"/system-images/android-"$API_LEVEL"*/*/*/source.properties; do
+          [ -f "$f" ] || continue
+          images="${images:+$images,}$(rev "$f")"
+        done
+        images=$(tr ',' '\n' <<< "$images" | LC_ALL=C sort -u | paste -sd_ -)
+        fingerprint=$(
+          { find "$HOME/.android/avd/gradle-managed" -maxdepth 3 -name config.ini -printf '%p %T@\n' 2> /dev/null || true; } |
+            LC_ALL=C sort | sha256sum | cut -d' ' -f1
+        )
+        name="${DEVICE//[^A-Za-z0-9_.-]/_}"
+        state="${RUNNER_TEMP:-/nonexistent}/avd-cache-state"
+        restored_key=$(cat "$state/$name.key" 2> /dev/null || true)
+        restored_fingerprint=$(cat "$state/$name.fingerprint" 2> /dev/null || true)
+
+        if [ -z "$emulator" ] || [ -z "$images" ]; then
+          save=false
+          reason="no emulator or system image revision could be read from $ROOT, so the entry would not say what it holds"
+          key=""
+        else
+          key="$BASE-v2-emu$emulator-img$images"
+          if [ -z "$restored_key" ]; then
+            save=true; reason="the restore missed"
+          elif [ "$restored_key" != "$key" ]; then
+            save=true; reason="the entry held other revisions ($restored_key), the run ended with $key"
+          elif [ "$restored_fingerprint" != "$fingerprint" ]; then
+            save=true; reason="the restored AVD was created again, so the entry no longer matches a bootable one"
+          else
+            save=false; reason="the restored entry is current ($key)"
+          fi
+        fi
+        echo "Save AVD cache: $save - $reason."
+        {
+          echo "save=$save"
+          echo "key=$key"
+        } >> "$GITHUB_OUTPUT"
 
     # emulator joins system-images here for the same reason it joins the restore side
     # (Binge#2753) - see that action's comment. Both must move together or a save from before a
     # change and a restore after it (or vice versa) recreates the gap.
-    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - if: ${{ steps.decide.outputs.save == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.android/avd/gradle-managed
@@ -84,4 +127,27 @@ runs:
           !~/.android/avd/gradle-managed/**/active_gradle_devices*
           ${{ steps.resolve.outputs.root }}/system-images
           ${{ steps.resolve.outputs.root }}/emulator
-        key: ${{ steps.resolve.outputs.key }}
+        key: ${{ steps.decide.outputs.key }}
+
+    # After the save, never before: a run that is cancelled between the two leaves the old entry
+    # for other runs to restore, where delete-then-save left them none. A failed delete only
+    # leaves an old entry to be evicted, so it warns and does not fail the run. The `-v1` entry is
+    # the key this action used before the revisions joined it.
+    - if: ${{ steps.decide.outputs.save == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        BASE: ${{ steps.resolve.outputs.base }}
+        KEEP: ${{ steps.decide.outputs.key }}
+      run: |
+        set -euo pipefail
+        keys=$(gh cache list --key "$BASE-v" --limit 100 --json key --jq '.[].key' || true)
+        while IFS= read -r key; do
+          case "$key" in
+            "$KEEP") ;;
+            "$BASE-v1" | "$BASE-v2-emu"*)
+              gh cache delete "$key" || echo "::warning::Could not delete the superseded cache entry $key."
+              ;;
+          esac
+        done <<< "$keys"

@@ -3,6 +3,9 @@ description: >
   Restores a Gradle Managed Device's created AVD (with its post-boot snapshot), its downloaded
   system image package and the emulator package, so an emulator lane does not re-download and
   re-boot from scratch on every run. Pair with save-avd-cache, which writes the entry this reads.
+  The key carries the emulator and system image revisions, which are unknown until an entry is
+  read, so the restore takes the newest entry for the device and records what it got. save-avd-cache
+  compares that with what the run ended up with and saves only when they differ.
 
 inputs:
   device:
@@ -28,8 +31,11 @@ inputs:
 
 outputs:
   cache-hit:
-    description: "true on an exact key match; unset otherwise (a cache miss is not a failure - the build falls back to a full download+boot)."
-    value: ${{ steps.restore.outputs.cache-hit }}
+    description: "true when an entry was restored, whichever emulator and image revisions it holds; empty otherwise (a miss is not a failure - the build falls back to a full download+boot)."
+    value: ${{ steps.restore.outputs.cache-matched-key != '' && 'true' || '' }}
+  matched-key:
+    description: The key of the entry that was restored; empty on a miss.
+    value: ${{ steps.restore.outputs.cache-matched-key }}
 
 runs:
   using: composite
@@ -54,9 +60,15 @@ runs:
         fi
         {
           echo "root=$root"
-          echo "key=gmd-avd-${GITHUB_REPOSITORY}-${RUNNER_OS}-${DEVICE}-${API_LEVEL}-${IMAGE_SOURCE}-${DEFAULT_BRANCH}-v1"
+          echo "base=gmd-avd-${GITHUB_REPOSITORY}-${RUNNER_OS}-${DEVICE}-${API_LEVEL}-${IMAGE_SOURCE}-${DEFAULT_BRANCH}"
         } >> "$GITHUB_OUTPUT"
 
+    # Entries are `<base>-v2-emu<emulator revision>-img<image revision>`, written by save-avd-cache
+    # after setup, when the revisions are known. They are not known here, so the primary key is one
+    # no save writes and the lookup is a prefix match on `restore-keys`, which takes the newest
+    # entry. The `-v1` entry from before the revisions joined the key is the last fallback, so the
+    # first run after the change still restores something and then replaces it.
+    #
     # ~/.android/avd/gradle-managed is where GMD writes the AVD it creates plus the default_boot
     # snapshot from Setup's boot-then-stop. system-images is the separately downloaded package the
     # AVD is built from, and emulator is the emulator binary package itself - all three live under
@@ -82,4 +94,26 @@ runs:
           !~/.android/avd/gradle-managed/**/active_gradle_devices*
           ${{ steps.resolve.outputs.root }}/system-images
           ${{ steps.resolve.outputs.root }}/emulator
-        key: ${{ steps.resolve.outputs.key }}
+        key: ${{ steps.resolve.outputs.base }}-v2-lookup
+        restore-keys: |
+          ${{ steps.resolve.outputs.base }}-v2-emu
+          ${{ steps.resolve.outputs.base }}-v1
+
+    # What save-avd-cache compares against, written to files because a composite action's steps
+    # cannot hand state to a later action. The fingerprint is the AVD's config.ini paths and mtimes:
+    # setup reuses a restored AVD without touching that file and writes a new one when it creates
+    # the AVD again, which is how a restored entry that would not boot shows as a miss. The files
+    # are per device, since one job may restore several.
+    - shell: bash
+      env:
+        DEVICE: ${{ inputs.device }}
+        MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        set -euo pipefail
+        dir="${RUNNER_TEMP:?}/avd-cache-state"
+        mkdir -p "$dir"
+        name="${DEVICE//[^A-Za-z0-9_.-]/_}"
+        printf '%s' "$MATCHED_KEY" > "$dir/$name.key"
+        {
+          find "$HOME/.android/avd/gradle-managed" -maxdepth 3 -name config.ini -printf '%p %T@\n' 2> /dev/null || true
+        } | LC_ALL=C sort | sha256sum | cut -d' ' -f1 > "$dir/$name.fingerprint"

@@ -55,9 +55,9 @@ permissions:
 jobs:
   companion-smoke:
     name: Handshake and availability over Binder on a minified build
-    # The shared lane's `save-avd-cache` runs `gh cache delete` before it saves. Without
-    # `actions: write` the delete gets a 403 that `|| true` hides, and the cache freezes at its
-    # first content.
+    # The shared lane's `save-avd-cache` runs `gh cache delete` on the entries a new save
+    # supersedes. Without `actions: write` the delete gets a 403 that only warns, and the old
+    # entries stay until GitHub evicts them.
     permissions:
       contents: read
       actions: write

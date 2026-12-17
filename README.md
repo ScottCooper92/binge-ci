@@ -459,7 +459,10 @@ image and the emulator package for an emulator lane. The caller passes `device`,
 `system-image-source` and its `default-branch`, and gates the save to a push to that branch with
 its own `if:`. The SDK root is an input, `android-sdk-root`; left empty it is resolved from
 `$ANDROID_SDK_ROOT`, then `$ANDROID_HOME`, so a caller without `android-actions/setup-android`
-works too. The save step deletes the old entry first, so it needs a token with `actions: write`
+works too. The key carries the emulator and system image revisions. The restore takes the newest entry
+and records what it got. The save compares that with the revisions the run ended with and saves only for a
+miss, other revisions, or an AVD that setup created again; a run that restored a current entry neither saves
+nor deletes. After a save it deletes the entries it supersedes, so it needs a token with `actions: write`
 (see "Writing a caller").
 
 They are referenced by **full repo ref at an exact patch tag**, never `uses: ./`, from a
@@ -622,7 +625,7 @@ holds what each consumer learned separately:
 - **A readable boot failure.** The device setup task runs on its own, at `--info --stacktrace`
   with `showKernelLogging`. Without both switches a failed boot reports an empty error list.
 - **The AVD cache**, through `restore-avd-cache` and `save-avd-cache`. It saves only on a push to
-  the default branch, and only once setup succeeded.
+  the default branch, only once setup succeeded, and only when the entry is missing or out of date.
 - **A run that ran nothing.** A managed-device run whose instrumentation crashes before it finds a
   test still reports success, so the lane fails when `results_dir` records no test case.
   `expected_tests` names tests that must each appear.
@@ -901,11 +904,10 @@ A reusable workflow cannot be granted more than its caller holds, and a caller w
 caller that omits either dies as `startup_failure`: no log, no annotation, no job, and
 nothing on the PR beyond a red tick.
 
-`save-avd-cache` needs `actions: write` too, for the `gh cache delete` it runs before it saves:
-`actions/cache/save` cannot overwrite an existing key. It takes the token as its `github-token`
-input, and the job that calls it must hold `actions: write` for that token to carry it. This one
-is not a `startup_failure`: the delete ends in `|| true`, so without the permission it fails
-quietly and the next save is refused for an existing key.
+`save-avd-cache` needs `actions: write` too, for the `gh cache delete` it runs after a save, on the entries
+the save supersedes. It takes the token as its `github-token` input, and the job that calls it must hold
+`actions: write` for that token to carry it. This one is not a `startup_failure`: a failed delete only warns,
+so without the permission old entries stay until GitHub evicts them.
 
 This is the one way a caller differs from the copy it replaces. An ordinary workflow
 declaring `permissions: actions: read` simply gets it; a caller has to hold it first — which
