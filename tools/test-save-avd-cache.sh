@@ -80,43 +80,45 @@ restore() { # $1 matched key from the restore, empty for a miss
 }
 decide() { # prints "save|key"
   : > "$work/out"
-  ROOT=$sdk BASE=$base DEVICE=smokeApi34 API_LEVEL=34 GITHUB_OUTPUT="$work/out" bash "$work/decide.sh" > "$work/decide.log"
+  ROOT=$sdk BASE=$base DEVICE=smokeApi34 API_LEVEL=34 GITHUB_RUN_ID=99 GITHUB_RUN_ATTEMPT=1 GITHUB_OUTPUT="$work/out" bash "$work/decide.sh" > "$work/decide.log"
   printf '%s|%s' "$(sed -n 's/^save=//p' "$work/out")" "$(sed -n 's/^key=//p' "$work/out")"
 }
 cur="$base-v2-emu35.2.10-img4"
+new="$cur-r99-1"
+old="$cur-r5-1"
 
-make_sdk 35.2.10 4; make_avd 1000; restore "$cur"
-check "a hit on a current entry does not save" "false|$cur" "$(decide)"
+make_sdk 35.2.10 4; make_avd 1000; restore "$old"
+check "a hit on a current entry does not save" "false|$new" "$(decide)"
 
 make_sdk 35.2.10 4; make_avd 1000; restore ""
-check "a miss saves" "true|$cur" "$(decide)"
+check "a miss saves" "true|$new" "$(decide)"
 
 make_sdk 35.2.10 4; make_avd 1000; restore "$base-v2-emu34.6.2-img4"
-check "a hit with an older emulator saves" "true|$cur" "$(decide)"
+check "a hit with an older emulator saves" "true|$new" "$(decide)"
 
 make_sdk 35.2.10 4; make_avd 1000; restore "$base-v2-emu35.2.10-img3"
-check "a hit with an older system image saves" "true|$cur" "$(decide)"
+check "a hit with an older system image saves" "true|$new" "$(decide)"
 
 make_sdk 35.2.10 4; make_avd 1000; restore "$base-v1"
-check "a restored entry from before the revisions joined the key saves" "true|$cur" "$(decide)"
+check "a restored entry from before the revisions joined the key saves" "true|$new" "$(decide)"
 
-make_sdk 35.2.10 4; make_avd 1000; restore "$cur"; make_avd 2000
-check "a restored AVD that was created again counts as a miss" "true|$cur" "$(decide)"
+make_sdk 35.2.10 4; make_avd 1000; restore "$old"; make_avd 2000
+check "a restored AVD that was created again saves under a key the restore did not hold" "true|$new" "$(decide)"
 
-make_sdk 35.2.10 4; make_avd 1000; restore "$cur"; make_avd 1000
-check "an AVD with the same config.ini mtime is the same AVD" "false|$cur" "$(decide)"
+make_sdk 35.2.10 4; make_avd 1000; restore "$old"; make_avd 1000
+check "an AVD with the same config.ini mtime is the same AVD" "false|$new" "$(decide)"
 
-make_sdk 35.2.10 4; make_avd 1000; restore "$cur"; make_sdk 36.1.2 4
-check "the emulator moving on during the run saves under the new key" "true|$base-v2-emu36.1.2-img4" "$(decide)"
+make_sdk 35.2.10 4; make_avd 1000; restore "$old"; make_sdk 36.1.2 4
+check "the emulator moving on during the run saves under the new key" "true|$base-v2-emu36.1.2-img4-r99-1" "$(decide)"
 
 make_sdk 35.2.10 4; rm -rf "$HOME/.android"; restore ""; make_avd 1000
-check "a first run with no AVD at restore saves" "true|$cur" "$(decide)"
+check "a first run with no AVD at restore saves" "true|$new" "$(decide)"
 
-make_sdk 35.2.10 4; make_avd 1000; restore "$cur"; rm -rf "$sdk"; mkdir -p "$sdk"
+make_sdk 35.2.10 4; make_avd 1000; restore "$old"; rm -rf "$sdk"; mkdir -p "$sdk"
 check "a run whose SDK shows no revision saves nothing" "false|" "$(decide)"
 
 make_sdk 35.2.10 4; make_avd 1000; rm -rf "$RUNNER_TEMP/avd-cache-state"
-check "a run with no restore state counts as a miss" "true|$cur" "$(decide)"
+check "a run with no restore state counts as a miss" "true|$new" "$(decide)"
 
 # The cleanup: a stubbed gh lists keys and records deletes.
 mkdir -p "$work/bin"
@@ -148,6 +150,12 @@ gmd-avd-owner/repo-Linux-smokeApi34-34-aosp-atd-develop-v2-emu1-img1
 LIST
 )
 check "the cleanup removes the older and the -v1 entries and keeps the new one and other devices'" "$base-v2-emu34.6.2-img4 $base-v1" "$got"
+got=$(run_cleanup "$new" <<LIST
+$old
+$new
+LIST
+)
+check "the cleanup removes the old entry of the same revisions once the new one is saved" "$old" "$got"
 got=$(run_cleanup "$cur" "$base-v1" <<LIST
 $base-v1
 $cur

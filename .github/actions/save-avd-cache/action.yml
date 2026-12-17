@@ -63,7 +63,10 @@ runs:
     # The whole decision, with its inputs read from the SDK, the AVD and the files restore-avd-cache
     # left. The key carries the emulator and system image revisions, so "out of date" is a
     # comparison of two keys, and a save never needs the old entry deleted first: a different
-    # revision is a different key. A snapshot's bytes change on every boot, so nothing about the
+    # revision is a different key. The saved key also ends in this run's id and attempt, because
+    # actions/cache/save cannot overwrite a key that exists: an AVD created again under the same
+    # revisions would otherwise save to the key it restored, write nothing and leave the entry
+    # that would not boot. Only the part before the suffix is compared. A snapshot's bytes change on every boot, so nothing about the
     # AVD itself is worth comparing except whether setup created it again (its config.ini mtime).
     # No revisions readable means setup did not populate the SDK, and saving would write an entry
     # that no later run could tell from a good one, so that run saves nothing.
@@ -98,15 +101,17 @@ runs:
           reason="no emulator or system image revision could be read from $ROOT, so the entry would not say what it holds"
           key=""
         else
-          key="$BASE-v2-emu$emulator-img$images"
+          revision_key="$BASE-v2-emu$emulator-img$images"
+          key="$revision_key-r${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}"
+          restored_revision_key="${restored_key%-r[0-9]*-[0-9]*}"
           if [ -z "$restored_key" ]; then
             save=true; reason="the restore missed"
-          elif [ "$restored_key" != "$key" ]; then
-            save=true; reason="the entry held other revisions ($restored_key), the run ended with $key"
+          elif [ "$restored_revision_key" != "$revision_key" ]; then
+            save=true; reason="the entry held other revisions ($restored_key), the run ended with $revision_key"
           elif [ "$restored_fingerprint" != "$fingerprint" ]; then
             save=true; reason="the restored AVD was created again, so the entry no longer matches a bootable one"
           else
-            save=false; reason="the restored entry is current ($key)"
+            save=false; reason="the restored entry is current ($restored_key)"
           fi
         fi
         echo "Save AVD cache: $save - $reason."
