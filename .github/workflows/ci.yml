@@ -187,6 +187,9 @@ jobs:
       # The capture runs beside the tests and must never fail the lane or outlive it, so both are held here.
       - name: Test the device-smoke logcat capture
         run: ./tools/test-device-smoke-logcat.sh
+      # A 2 GB upload on every push is minutes on a slow uplink, so when the AVD cache saves is held here.
+      - name: Test the AVD cache save rule
+        run: ./tools/test-save-avd-cache.sh
       # A removed or narrowed -keepnames rule shows only in the release build users run, so the check that reads its mapping is held here.
       - name: Test the R8 name check
         run: ./tools/test-check-r8-names.sh
